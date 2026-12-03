@@ -45,6 +45,7 @@ import to.sava.peranta.ui.TimelineActions
 import to.sava.peranta.ui.notificationImage
 import to.sava.peranta.ui.senderIcon
 import to.sava.peranta.ui.shell.RosterUi
+import kotlin.time.Duration.Companion.milliseconds
 
 /** イベントに詰める固定 topic ラベル。エンドポイント URL は秘匿するため運搬に含めない（§16）。 */
 private const val EVENT_TOPIC_LABEL = "unifiedpush"
@@ -281,9 +282,13 @@ object PerantaReceive {
             .filterIsInstance<ReceivedNotification>()
             .firstOrNull { it.id == itemId }
 
+    /**
+     * UnifiedPush で受け取った Envelope 文字列を受信イベントに包む。UnifiedPush は ntfy のメッセージ id と時刻を
+     * 運ばないため、id は空とし、時刻には受け取った時刻を [NtfyEvent.time] と同じ UNIX 秒で入れる。
+     */
     private fun eventFor(rawMessage: String): NtfyEvent = NtfyEvent(
         id = "",
-        time = nowEpochMillis(),
+        time = nowEpochMillis().milliseconds.inWholeSeconds,
         topic = EVENT_TOPIC_LABEL,
         message = rawMessage,
     )

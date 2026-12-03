@@ -18,6 +18,10 @@ data class NtfyWsMessage(
 /** event == "message" の ntfy メッセージを表す、パイプライン向けの正規化イベント。 */
 data class NtfyEvent(
     val id: String,
+    /**
+     * ntfy がメッセージを受け付けた時刻。ntfy の `time` と同じく UNIX 秒で持つ（エポックミリ秒ではない）。
+     * ntfy の時刻を運ばない経路（UnifiedPush）では、受け取った時刻を入れる。
+     */
     val time: Long,
     val topic: String,
     val message: String,

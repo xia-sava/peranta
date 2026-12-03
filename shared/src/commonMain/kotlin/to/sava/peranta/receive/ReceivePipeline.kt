@@ -180,54 +180,49 @@ class ReceivePipeline(
         client.subscribe(topic).collect { handleEvent(it) }
     }
 
-    /** 1 件の受信イベントを処理する（テストからも直接呼ぶ）。 */
-    suspend fun handleEvent(event: NtfyEvent) {
+    /**
+     * 1 件の受信イベントを処理し、その結果を返す（テストからも直接呼ぶ）。
+     * 処理の途中で想定外の例外が起きたときは、結果を返さずにそのまま投げる。
+     */
+    suspend fun handleEvent(event: NtfyEvent): ReceiveOutcome {
         log.i { "event received: id=${event.id} topic=${topicForLog(event.topic)}" }
 
         if (interceptRawMessage(event.message)) {
             log.d { "event intercepted: id=${event.id}" }
-            return
+            return ReceiveOutcome.Intercepted
         }
 
         val envelope = try {
             decodeEnvelope(event.message)
         } catch (e: SerializationException) {
-            recordError(ErrorKind.ENVELOPE_DECODE, "エンベロープの解析に失敗しました", causeLabel = e::class.simpleName)
-            return
+            return unreadable(ErrorKind.ENVELOPE_DECODE, "エンベロープの解析に失敗しました", e)
         }
 
         val decrypted = try {
             cipher.open(envelope)
         } catch (e: UnsupportedEnvelopeVersionException) {
-            recordError(
-                ErrorKind.UNSUPPORTED_ENVELOPE_VERSION,
-                UNSUPPORTED_ENVELOPE_VERSION_MESSAGE,
-                causeLabel = e::class.simpleName,
-            )
-            return
+            return unreadable(ErrorKind.UNSUPPORTED_ENVELOPE_VERSION, UNSUPPORTED_ENVELOPE_VERSION_MESSAGE, e)
         } catch (e: KeyIdMismatchException) {
-            recordError(ErrorKind.KEY_ID_MISMATCH, KEY_MISMATCH_MESSAGE, causeLabel = e::class.simpleName)
-            return
+            return unreadable(ErrorKind.KEY_ID_MISMATCH, KEY_MISMATCH_MESSAGE, e)
         } catch (e: DecryptionException) {
-            recordError(ErrorKind.DECRYPTION, "通知の復号に失敗しました", causeLabel = e::class.simpleName)
-            return
+            return unreadable(ErrorKind.DECRYPTION, "通知の復号に失敗しました", e)
         } catch (e: SerializationException) {
-            recordError(ErrorKind.UNKNOWN_TYPE, "未知の通知種別を受信しました", causeLabel = e::class.simpleName)
-            return
+            return unreadable(ErrorKind.UNKNOWN_TYPE, "未知の通知種別を受信しました", e)
         }
         log.d { "decrypted payload id=${decrypted.id} type=${decrypted::class.simpleName}" }
 
         if (!isForMe(decrypted)) {
             log.d { "dropping payload id=${decrypted.id}: not addressed to us (to=${decrypted.to})" }
-            return
+            return ReceiveOutcome.NotForMe(decrypted.toSummary())
         }
 
         if (isExpired(decrypted)) {
             log.i { "dropping payload id=${decrypted.id}: expired" }
-            return
+            return ReceiveOutcome.Expired(decrypted.toSummary())
         }
 
         val payload = normalizeReceivedPayload(decrypted)
+        val summary = payload.toSummary()
 
         // コマンド以外は、処理を終えてから重複排除キーを記録する（§3.4）。処理の途中で止まったものは、
         // 再び届いたときに処理し直せる。
@@ -236,7 +231,7 @@ class ReceivePipeline(
                 val key = dedupeKeyOf(payload)
                 if (!rememberId(key)) {
                     log.d { "dropping duplicate payload id=${payload.id}" }
-                    return
+                    return ReceiveOutcome.Duplicate(summary)
                 }
                 appendReceived(payload)
                 persistSeenId(key)
@@ -245,7 +240,7 @@ class ReceivePipeline(
             is FilePayload -> {
                 if (!rememberId(payload.id)) {
                     log.d { "dropping duplicate payload id=${payload.id}" }
-                    return
+                    return ReceiveOutcome.Duplicate(summary)
                 }
                 appendReceivedFile(payload)
                 persistSeenId(payload.id)
@@ -254,25 +249,35 @@ class ReceivePipeline(
             is MessagePayload -> {
                 if (!rememberId(payload.id)) {
                     log.d { "dropping duplicate payload id=${payload.id}" }
-                    return
+                    return ReceiveOutcome.Duplicate(summary)
                 }
                 appendReceivedMessage(payload)
                 persistSeenId(payload.id)
             }
 
-            is CommandPayload -> executeCommand(payload)
+            is CommandPayload -> return executeCommand(payload, summary)
 
             is CommandAckPayload -> {
                 if (!rememberId(payload.id)) {
                     log.d { "dropping duplicate command ack id=${payload.id}" }
-                    return
+                    return ReceiveOutcome.Duplicate(summary)
                 }
                 onCommandAck(payload)
                 persistSeenId(payload.id)
             }
 
-            else -> log.d { "ignoring payload id=${payload.id} type=${payload::class.simpleName} (not displayed)" }
+            else -> {
+                log.d { "ignoring payload id=${payload.id} type=${payload::class.simpleName} (not displayed)" }
+                return ReceiveOutcome.Ignored(summary)
+            }
         }
+        return ReceiveOutcome.Processed(summary)
+    }
+
+    /** 処理できなかった受信をエラーとして記録し（[recordError]）、その結果を返す。 */
+    private suspend fun unreadable(kind: ErrorKind, message: String, cause: Exception): ReceiveOutcome {
+        recordError(kind, message, causeLabel = cause::class.simpleName)
+        return ReceiveOutcome.Unreadable(kind)
     }
 
     /**
@@ -285,15 +290,16 @@ class ReceivePipeline(
      * 対象通知が既に存在しなかった失敗（[CommandTargetMissingException]）は記録しない。
      * 元通知は消えたものとして扱い、知らせるかは送信端末が応答を見て決める。
      * 応答を求められていれば、成否と失敗の理由を送信端末へ返す（[acknowledge]）。
+     * 実行したコマンドは、実行に失敗しても処理したもの（[ReceiveOutcome.Processed]）として返す。
      */
-    private suspend fun executeCommand(payload: CommandPayload) {
+    private suspend fun executeCommand(payload: CommandPayload, summary: ReceivedPayloadSummary): ReceiveOutcome {
         val executor = commandExecutor ?: run {
             log.d { "no command executor; ignoring command id=${payload.id}" }
-            return
+            return ReceiveOutcome.Ignored(summary)
         }
         if (!rememberId(payload.id)) {
             log.d { "dropping duplicate command id=${payload.id}" }
-            return
+            return ReceiveOutcome.Duplicate(summary)
         }
         persistSeenId(payload.id)
         val failure: CommandFailure? = try {
@@ -321,6 +327,7 @@ class ReceivePipeline(
             throw e
         }
         acknowledge(payload, failure)
+        return ReceiveOutcome.Processed(summary)
     }
 
     /** コマンドの失敗の利用者向けの理由と、対象通知が既に存在しなかったことによる失敗か。 */

@@ -39,9 +39,13 @@ interface NtfyClient {
     fun subscribe(topic: String): Flow<NtfyEvent>
 
     /**
-     * [topic] のキャッシュ済みメッセージ履歴を HTTP ポーリングで取得する（ロスター構築用、§3.5）。
-     * [since] は ntfy の since クエリ値（既定 "all" で全キャッシュ）。本文イベントのみを返す。
-     * 永続接続を持たない送信端末でも control topic からロスターを組めるようにする。
+     * [topic] のキャッシュ済みメッセージ履歴を HTTP ポーリングで取得する。永続接続を持たない端末でも、
+     * サーバの保持（`cache-duration`、§9）のうちのメッセージを読めるようにする。用途は次のとおり。
+     * - control topic からのロスターの構築（§3.5）
+     * - 自端末の受信 topic に残っているコマンドへの応答の読み直し（§3.4）
+     * - FCM で起こされたときの受信 topic のメッセージの取得（§3.2）
+     *
+     * [since] は ntfy の since クエリ値（メッセージ id か UNIX 秒。既定 "all" で全キャッシュ）。本文イベントのみを返す。
      * 既定では空を返し、履歴取得を要する実装（[KtorNtfyClient]）が上書きする。
      */
     suspend fun fetchHistory(topic: String, since: String = "all"): List<NtfyEvent> = emptyList()

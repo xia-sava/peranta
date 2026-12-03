@@ -49,11 +49,16 @@ class MessageCipher(key: ByteArray, val keyId: String) {
         .decodeFromByteArrayBlocking(AES.Key.Format.RAW, key.copyOf())
         .cipher()
 
+    suspend fun seal(payload: Payload): Envelope = sealPlaintext(encodePayload(payload))
+
+    /**
+     * 平文 [plaintext]（Payload の JSON）を封緘する。[seal] の本体で、Payload として組めない平文
+     * （未知の種別など）の封緘にテストからも使う。
+     */
     @OptIn(DelicateCryptographyApi::class)
-    suspend fun seal(payload: Payload): Envelope {
+    internal suspend fun sealPlaintext(plaintext: String): Envelope {
         val nonce = CryptographyRandom.Default.nextBytes(NONCE_SIZE)
-        val plaintext = encodePayload(payload).encodeToByteArray()
-        val ciphertext = cipher.encryptWithIv(nonce, plaintext, associatedData(ENVELOPE_VERSION, keyId))
+        val ciphertext = cipher.encryptWithIv(nonce, plaintext.encodeToByteArray(), associatedData(ENVELOPE_VERSION, keyId))
         return Envelope(
             v = ENVELOPE_VERSION,
             keyId = keyId,
