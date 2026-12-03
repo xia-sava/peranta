@@ -34,6 +34,12 @@ private val INITIAL_BACKOFF: Duration = 1.seconds
 private val MAX_BACKOFF: Duration = 60.seconds
 
 /**
+ * publish に付ける ntfy の優先度。ntfy は 4 以上のメッセージだけを FCM へ high で知らせる（§9）。
+ * FCM の知らせは購読している Android にしか届かないため、宛先に依らず全 publish に付ける。
+ */
+internal const val NTFY_PUBLISH_PRIORITY: String = "4"
+
+/**
  * Ktor による [NtfyClient] 実装。
  * [httpClient] は WebSockets プラグインを導入済みのものを渡すこと。
  */
@@ -50,6 +56,7 @@ class KtorNtfyClient(
         val response: HttpResponse = httpClient.post(httpUrl(topic)) {
             config.accessToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
             if (!cache) header("Cache", "no")
+            header("Priority", NTFY_PUBLISH_PRIORITY)
             setBody(body)
         }
         if (!response.status.isSuccess()) {

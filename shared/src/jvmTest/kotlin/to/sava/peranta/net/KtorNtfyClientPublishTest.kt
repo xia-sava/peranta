@@ -71,6 +71,20 @@ class KtorNtfyClientPublishTest {
         assertEquals("no", captured.single().headers["Cache"])
     }
 
+    /** publish は cache の指定に依らず優先度 4 を付け、ntfy に FCM へ high で知らせさせる。 */
+    @Test
+    fun publishSendsPriorityFour() = runTest {
+        val captured = mutableListOf<HttpRequestData>()
+        val client = clientFor(
+            PerantaConfig(host = "h", useTls = false, port = 80, accessToken = "tok"),
+            captured = captured,
+        )
+        client.publish("t", "b")
+        client.publish("t", "b", cache = false)
+
+        assertEquals(listOf("4", "4"), captured.map { it.headers["Priority"] })
+    }
+
     /** TLS 有効・port 未指定なら https スキームで既定ポートの権威部（host のみ）になる。 */
     @Test
     fun publishUsesHttpsAndDefaultPortWhenTlsEnabled() = runTest {

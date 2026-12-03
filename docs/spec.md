@@ -1025,6 +1025,9 @@ peranta-blob-{random}          # 画像/ファイル転送の暗号化 blob 置�
 - FCM のサービスアカウント鍵を渡すと、ntfy は publish のたびに同じ名前の FCM topic へ知らせを送る
   （Android の起こし方は §3.2）。deny-all の topic なので知らせは本文を持たない `poll_request` になり、Google には
   topic 名・メッセージ id・時刻・優先度だけが渡る。知らせは Android 宛に限らず全 topic の publish について送られる。
+  - ntfy が FCM へ high で知らせるのは優先度 4 以上のメッセージだけで、それ未満は normal になり Doze 中は
+    メンテナンスの時間枠まで待たされる。Peranta は宛先に依らず全 publish に優先度 4（`Priority: 4`）を付ける。
+    FCM の知らせは購読している Android にしか届かず、Desktop は ntfy の優先度を見ないため、宛先で分けない。
   - 鍵は `server.yml` に書かず、本番の `compose.yaml` が `.env` の `PERANTA_FIREBASE_KEY` から環境変数
     `NTFY_FIREBASE_KEY_FILE` を組んで渡す。ntfy は鍵の指定があるのにファイルが無いと起動しないため、
     `server.yml` に書くと鍵を持たない開発用が起動できなくなる。指定が無ければ FCM を使わずに動く。
