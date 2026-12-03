@@ -172,26 +172,26 @@ class SeenIdPersistenceTest {
     }
 
     /**
-     * タイムラインから消し、起動時の剪定で履歴から落ちた通知は、再起動のあとに同じものが届いても
-     * タイムラインへ戻らず、知らせ（onItemAppended）も出さない。
-     * 剪定で履歴から落ちたあとの状態は、空の履歴で再現する。
+     * タイムラインから消した通知は、起動時の剪定で履歴から落ち、再起動のあとに読み戻されない。
+     * 同じものが再び届いてもタイムラインへ戻らず、知らせ（onItemAppended）も出さない。
      */
     @Test
     fun hiddenNotificationDoesNotReturnAfterRestart() = runTest {
         val seenIds = FakeSeenIdStore()
-        val first = pipeline(seenIds)
+        val timeline = timelineStore()
+        val first = pipeline(seenIds, timeline)
         first.handleEvent(eventFor(notification()))
         first.hideFromTimeline("n1")
+        timeline.prune(now = start)
 
-        val prunedTimeline = timelineStore()
         val appended = mutableListOf<TimelineItem>()
-        val restarted = pipeline(seenIds, prunedTimeline, onItemAppended = { appended.add(it) })
+        val restarted = pipeline(seenIds, timeline, onItemAppended = { appended.add(it) })
         restarted.loadHistory()
         restarted.handleEvent(eventFor(notification()))
 
         assertTrue(restarted.items.value.isEmpty())
         assertTrue(appended.isEmpty())
-        assertTrue(prunedTimeline.loadAll().isEmpty())
+        assertTrue(timeline.loadAll().isEmpty())
     }
 
     /**

@@ -36,11 +36,17 @@ class JsonlTimelineStore(
             mutex.withLock { readAllLocked() }
         }
 
+    /**
+     * 同一 id の行を最後の行へ畳んでから（並びは最初の行の位置、[TimelineFeed.load] と同じ）、失効・保持日数・
+     * タイムラインから消した印で落とし、新しい [maxItems] 件を残して書き直す。消した印などの再記録は同じ id の
+     * 行の追記で表すため、畳まずに行単位で落とすと、印の付く前の行が残って消したアイテムが戻る。
+     */
     override suspend fun prune(maxItems: Int, now: Long, maxAgeMillis: Long?) {
         withContext(dispatcher) {
             mutex.withLock {
                 val cutoff = maxAgeMillis?.let { now - it }
                 val kept = readAllLocked()
+                    .associateBy { it.id }.values
                     .filter { it.expiresAtEpochMillis == null || it.expiresAtEpochMillis!! >= now }
                     .filter { cutoff == null || it.timestampEpochMillis >= cutoff }
                     .filterNot { it is ReceivedNotification && it.hiddenFromTimeline }

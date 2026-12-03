@@ -126,6 +126,43 @@ class JsonlTimelineStoreTest {
         assertEquals(listOf("shown"), store.loadAll().map { it.id })
     }
 
+    /**
+     * 消した印を後から追記したアイテム（元の行と、印の付いた行の 2 行）も、prune で両方の行が落ち、
+     * 読み戻したときに表示中の行として戻らない。
+     */
+    @Test
+    fun pruneDropsItemHiddenAfterItWasRecorded() = runTest {
+        val store = JsonlTimelineStore(FakeTimelineFile())
+        store.append(received("n1", 100))
+        store.append(received("n2", 150))
+        store.append(received("n1", 100, hiddenFromTimeline = true))
+        store.prune(now = 1_000)
+        assertEquals(listOf("n2"), store.loadAll().map { it.id })
+    }
+
+    /** prune は同一 id の行を最後の行へ畳み、並びは最初の行の位置に保ち、上限は行数ではなくアイテム数で数える。 */
+    @Test
+    fun pruneCollapsesRowsOfSameIdToLastRow() = runTest {
+        val store = JsonlTimelineStore(FakeTimelineFile())
+        store.append(received("n1", 100))
+        store.append(received("n2", 200))
+        store.append(received("n1", 100, sourceDismissed = true))
+        store.prune(maxItems = 2, now = 1_000)
+        val loaded = store.loadAll()
+        assertEquals(listOf("n1", "n2"), loaded.map { it.id })
+        assertTrue((loaded.first() as ReceivedNotification).sourceDismissed)
+    }
+
+    /** 最後の行が失効していれば、前の行が未失効でもそのアイテムは落ちる。 */
+    @Test
+    fun pruneJudgesExpiryByLastRowOfSameId() = runTest {
+        val store = JsonlTimelineStore(FakeTimelineFile())
+        store.append(received("n1", 100, expiresAt = 5_000))
+        store.append(received("n1", 100, expiresAt = 500))
+        store.prune(now = 1_000)
+        assertTrue(store.loadAll().isEmpty())
+    }
+
     /** prune は上限を超えた分を落とし、新しい maxItems 件を残す。 */
     @Test
     fun pruneKeepsMostRecentUpToLimit() = runTest {
