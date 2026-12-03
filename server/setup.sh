@@ -39,6 +39,15 @@ step "設定を読む"
 : "${PERANTA_DOMAIN:?.env に PERANTA_DOMAIN を設定してください（.env.example 参照）}"
 echo "ドメイン: $PERANTA_DOMAIN"
 
+# 鍵を指定したのにファイルが無いと、ntfy は起動の時点で落ちる。
+if [ -n "${PERANTA_FIREBASE_KEY:-}" ]; then
+    [ -f "firebase/$PERANTA_FIREBASE_KEY" ] || abort "firebase/$PERANTA_FIREBASE_KEY がありません。" \
+        "サービスアカウント鍵を firebase/ に置くか、.env の PERANTA_FIREBASE_KEY を消してください（README.md）。"
+    echo "FCM: firebase/$PERANTA_FIREBASE_KEY を使う"
+else
+    echo "FCM: 使わない"
+fi
+
 command -v docker > /dev/null || abort "docker が見つかりません。" \
     "README.md の手順で Docker を入れてください。"
 docker compose version > /dev/null 2>&1 || abort "docker compose (v2) が見つかりません。" \

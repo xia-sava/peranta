@@ -13,6 +13,7 @@ ntfy 本体は Go 製の単一バイナリで、公式イメージ（`binwiederh
 | `server.yml` | ntfy の設定。開発・本番で共通（環境依存の値は環境変数で上書きする） |
 | `compose.yaml` | 本番。前段の TLS プロキシと external network `proxy` で繋ぐ |
 | `compose.dev.yaml` | 開発用。`127.0.0.1:8090` に平文で publish する |
+| `firebase/` | FCM のサービスアカウント鍵の置き場（任意・gitignore 済み）。「FCM で Android を起こす」を参照 |
 
 ## 前段のリバースプロキシへの要件
 
@@ -121,6 +122,44 @@ docker compose exec ntfy ntfy token add peranta
 
 発行したトークンとドメインを Peranta の初期設定ウィザードに入力する。以降の手順は
 [`../docs/setup.md`](../docs/setup.md) を参照。
+
+## FCM で Android を起こす
+
+ntfy は Firebase Cloud Messaging（FCM）のサービスアカウント鍵を渡すと、publish のたびに同じ名前の
+FCM topic へ知らせを送る。`auth-default-access: deny-all` なので、知らせに本文は載らない。載るのは
+topic 名・メッセージ id・時刻・優先度だけの `poll_request` で、受けた Android の Peranta が ntfy から
+本文を取りに行く（`../docs/spec.md` §3.2）。鍵を渡さなければ ntfy は FCM を使わずに動き、開発用の
+`compose.dev.yaml` も鍵を必要としない。
+
+**知らせは Android 宛に限らず、すべての topic の publish について送られる。** Google には topic 名と
+publish の時刻が渡る。Desktop の受信 topic には端末名が入る（§8）。
+
+Android アプリは `androidApp/google-services.json` の Firebase プロジェクトに結び付いている。別の
+Firebase プロジェクトを使うなら、そのプロジェクトで Android アプリ `to.sava.peranta` を登録して
+`google-services.json` を差し替え、アプリをビルドし直す。
+
+### 鍵を作る
+
+Google Cloud コンソールで、その Firebase プロジェクトにサービスアカウントを作る。ロールは
+「Firebase Cloud Messaging API 管理者」だけを与える。Firebase コンソールの「サービス アカウント」から
+作る鍵はプロジェクト全体を操作できるので使わない。作ったアカウントの「鍵」から JSON の鍵を作る。
+
+### 鍵を置く
+
+```sh
+mkdir -p firebase
+chmod 700 firebase
+# 鍵を firebase/ に置き、ファイル名を .env の PERANTA_FIREBASE_KEY に書く
+chmod 600 firebase/<鍵のファイル名>
+docker compose up -d
+```
+
+`firebase/` は gitignore 済み。鍵は ntfy の設定ではなく `.env` 経由の環境変数で渡すので、
+`server.yml` には書かない。`.env` に名前を書いたのにファイルが無いと ntfy は起動しない
+（`setup.sh` は起動の前に止める）。
+
+鍵を作り直したときは、ファイルを置き換えて `.env` の名前を合わせ、`docker compose up -d` で
+コンテナを作り直す。
 
 ## ディスクとバックアップ
 

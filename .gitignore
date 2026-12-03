@@ -5,6 +5,7 @@ server/.local/
 server/.env
 server/data/
 server/cache/
+server/firebase/
 **/build/
 xcuserdata
 !src/**/build/

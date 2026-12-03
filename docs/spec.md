@@ -1022,6 +1022,14 @@ peranta-blob-{random}          # 画像/ファイル転送の暗号化 blob 置�
   置くと「失効させたから安全」という誤解を生むため、置かない。
 - トークンや auth DB はリポジトリに含めない。`server/server.yml` は秘密情報を含まない形で管理する。
 - UnifiedPush 用途では、ntfy サーバがそのまま UnifiedPush のプッシュサーバ兼エンドポイントになる。
+- FCM のサービスアカウント鍵を渡すと、ntfy は publish のたびに同じ名前の FCM topic へ知らせを送る
+  （Android の起こし方は §3.2）。deny-all の topic なので知らせは本文を持たない `poll_request` になり、Google には
+  topic 名・メッセージ id・時刻・優先度だけが渡る。知らせは Android 宛に限らず全 topic の publish について送られる。
+  - 鍵は `server.yml` に書かず、本番の `compose.yaml` が `.env` の `PERANTA_FIREBASE_KEY` から環境変数
+    `NTFY_FIREBASE_KEY_FILE` を組んで渡す。ntfy は鍵の指定があるのにファイルが無いと起動しないため、
+    `server.yml` に書くと鍵を持たない開発用が起動できなくなる。指定が無ければ FCM を使わずに動く。
+  - 鍵には「Firebase Cloud Messaging API 管理者」のロールだけを持つサービスアカウントのものを使う。
+    置き場 `server/firebase/` は gitignore し、ディレクトリごとマウントする。
 - 運用最低ライン: TLS / トークン認証 / 本文をアクセスログに残さない / `cache-duration` は 24 時間とし、
   それより長くしない（状態同期の失効（§3.4）とロスターの保持（§3.5）がこの長さを前提にするため、短くもしない）。
 - 添付の 3 つの上限は**関係に意味がある**。`attachment-file-size-limit` ≤ `visitor-attachment-total-size-limit`

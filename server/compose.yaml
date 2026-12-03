@@ -15,8 +15,13 @@ services:
     command: serve
     environment:
       NTFY_BASE_URL: "https://${PERANTA_DOMAIN:?.env に PERANTA_DOMAIN を設定してください（.env.example 参照）}"
+      # FCM への転送（README.md「FCM で Android を起こす」）。.env に PERANTA_FIREBASE_KEY が無ければ空になり、
+      # ntfy は FCM を使わずに動く。
+      NTFY_FIREBASE_KEY_FILE: "${PERANTA_FIREBASE_KEY:+/etc/ntfy/firebase/${PERANTA_FIREBASE_KEY}}"
     volumes:
       - ./server.yml:/etc/ntfy/server.yml:ro
+      # FCM のサービスアカウント鍵の置き場。鍵を差し替えても見えるよう、ファイルではなくディレクトリを渡す
+      - ./firebase:/etc/ntfy/firebase:ro
       # user.db（ユーザー・ACL・トークン）。唯一のバックアップ対象
       - ./data:/var/lib/ntfy
       # cache.db と添付。中身はいずれも保持期間で自動的に消える
