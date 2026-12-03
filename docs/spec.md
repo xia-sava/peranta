@@ -24,7 +24,9 @@
 
 - Android 端末に来た通知（最低限 OTP / ワンタイムコード）を、他の端末で見られる（典型はスマホから Windows PC / Android タブレットへ）。
 - **受信端末が寝ていても、多少のラグを許容しつつ叩き起こして通知を出す**。
-- 中継インフラは**自前ホスト（自分の ntfy サーバ）**で完結。Google / Apple のプッシュ基盤に依存しない。
+- 中継と本文は**自前ホスト（自分の ntfy サーバ）**で完結させる。Android を起こすのには Google のプッシュ基盤（FCM）も
+  使うが、FCM に渡るのは本文を持たない `poll_request`（topic 名・メッセージ id・時刻・優先度）だけで、本文は暗号文も
+  含めて Google を通らない。起こされた端末が自分で ntfy サーバへ取りに行く（§3.2「FCM 経由」・§9）。
 - Android と Desktop のコードを **Kotlin Multiplatform (KMP) で最大限共有**する（半分趣味プロジェクト）。
 
 ### 非ゴール（現時点）
@@ -53,11 +55,18 @@ flowchart LR
         NTFY["ntfy\n(pub/sub 中継 + UnifiedPush エンドポイント)\n※暗号文しか通らない"]
     end
 
+    subgraph Google["☁️ Google"]
+        FCM["FCM\n※poll_request だけ（本文なし）"]
+    end
+
     subgraph Tablet["📱 Android タブレット（受信）"]
         DIST["ntfy アプリ\n= UnifiedPush ディストリビュータ\n(唯一の永続接続)"]
-        APP_A["Peranta KMP アプリ\nBroadcast で起こされる"]
+        GMS["Google Play 開発者サービス\n(OS 側の FCM 接続)"]
+        APP_A["Peranta KMP アプリ\nBroadcast / FCM で起こされる"]
         DEC_A["復号 → NotificationManager"]
-        DIST -->|broadcast| APP_A --> DEC_A
+        DIST -->|broadcast| APP_A
+        GMS -->|"poll_request"| APP_A
+        APP_A --> DEC_A
     end
 
     subgraph Desktop["💻 Windows PC（受信）"]
@@ -68,6 +77,9 @@ flowchart LR
 
     PUB -->|"HTTPS POST (ciphertext)"| NTFY
     NTFY -->|"push (UnifiedPush)"| DIST
+    NTFY -->|"poll_request（本文なし）"| FCM
+    FCM --> GMS
+    APP_A -->|"HTTPS GET 履歴 (ciphertext)"| NTFY
     NTFY -->|"WebSocket sub (ciphertext)"| TRAY
 ```
 
@@ -77,9 +89,13 @@ flowchart LR
 |------|-----------|----------------------|
 | 通知捕捉（Android） | OS の `NotificationListenerService` コールバック（イベント駆動） | OS がサービスを bind 保持 |
 | 受信（Android） | UnifiedPush（ntfy ディストリビュータの broadcast） | **ntfy アプリ**が 1 本だけ |
+| 受信（Android・FCM） | FCM の `poll_request` で起こされ、ntfy へ取りに行く（§3.2「FCM 経由」） | **Google Play 開発者サービス**（OS が端末ごとに持つ接続） |
 | 受信（Desktop） | トレイ常駐アプリが自前で購読 | アプリ自身（Desktop に Doze なし） |
 
-→ Peranta 本体は送受信とも**完全にイベント駆動**で組める。起きっぱなしの常駐者は「Android の ntfy ディストリビュータ」と「Desktop のトレイ常駐ソケット」だけ。
+→ Peranta 本体は送受信とも**完全にイベント駆動**で組める。起きっぱなしの常駐者は「Android の ntfy ディストリビュータ」と「Desktop のトレイ常駐ソケット」だけ。FCM の接続は OS 側が既に持っているもので、Peranta が足す常駐者ではない。
+
+Android の受信は 2 つの経路を並べて使う。UnifiedPush は本文をそのまま届け、FCM は本文を持たない `poll_request` で
+起こすだけで、本文は起こされた端末が ntfy から取りに行く。同じメッセージが両方から届いても、後から届いた方は重複の排除（§3.4）で捨てる。
 
 全端末が送信機能（コマンド返送・将来のメッセージ/ファイル送信、§3.4）を持ち、役割を問わず逆方向コマンドの受け口として UnifiedPush エンドポイントを登録する。「通知を送信する」設定は、この端末に届いた通知・SMS を自動転送するかどうかの ON/OFF に過ぎない。通常の運用ではスマホだけこれを ON にするが、これは運用上の一例であって制約ではない。
 
@@ -87,10 +103,14 @@ flowchart LR
 
 Android と Desktop の機能差は、ロール名やプラットフォーム名での分岐ではなく、`PlatformCapabilities`
 （expect/actual）が宣言する能力フラグで表す: 通知捕捉（NLS）の可否・SMS 直接受信の可否・受信経路
-（UnifiedPush か WebSocket 直購読か）・POST_NOTIFICATIONS 権限の要否・自動起動対応の有無。
+（UnifiedPush か WebSocket 直購読か）・POST_NOTIFICATIONS 権限の要否・自動起動対応の有無・
+コンパニオン機器の登録の要否（§3.1）。
 ウィザード（§10.7）や設定画面の項目出し分けはこの capability を参照して行い、プラットフォーム名で
 分岐を書かない。現在の宣言値は、Android が通知捕捉・SMS 受信・UnifiedPush・POST_NOTIFICATIONS 要が
-true で自動起動が false、Desktop はその逆（自動起動のみ true）。
+true で自動起動が false、コンパニオン機器の登録の要否は OS の版で決まる（Android 15 以降で true）。
+Desktop はその逆（自動起動のみ true）。
+Android が FCM で起こされる経路（§3.2「FCM 経由」）は UnifiedPush と並べて使う追加の経路で、画面の出し分けに
+関わらないため能力フラグを持たない。
 
 ---
 
@@ -276,10 +296,95 @@ SMS（特に OTP）は NLS 経由とは別に、`RECEIVE_SMS` broadcast で直�
   （拒まれたカーソルはこれで消える）。元メッセージの時刻が無い・拒まれた位置と同じ・取り直しも失敗したときは、
   カーソルを残して取得の失敗として扱う。カーソルは取り直せるまで消さない。
 - **topic の違う `poll_request`**: 今の受信 topic と違う topic の `poll_request` では取りに行かず、その topic の
-  FCM 購読を解除する。受信 topic が変わったあとに前の topic の購読が残っていると起きる。
+  FCM 購読を解除する。受信 topic が変わったあとに前の topic の購読が残っていると起きる。購読済みの記録（下記
+  「FCM の購読」）がその topic を指していれば記録も消し、続けて突き合わせを行って今の受信 topic を購読させる。
+  取りに行ける設定が無い端末が topic 付きの `poll_request` で起こされたときも、その topic の購読を解除し、続けて
+  突き合わせを行う。受信を閉じたあと（§11「すべての情報の消去」）は解除しない（消去が購読を手放す）。
 - **直列化**: 取りに行く処理とカーソルの初期化・消去は 1 本ずつ行う。重なって呼ばれても、古い取得の結果で
   カーソルが戻らないようにするため。取得の間は受信処理の排他を握らず、受信処理へ渡すときだけ取る。
   UnifiedPush 経由の受信を、取得の通信で待たせないため。
+
+Android への組み込みは次のとおり。
+
+- **受け口**: FCM の受け口（`FirebaseMessagingService` の派生、エクスポートしない）で受ける。data の `event` が
+  `poll_request` か `message` のときだけ取りに行く。きっかけは data の `topic`（空なら無いものとする）・`time`
+  （UNIX 秒の数として読めなければ無いものとする）・`poll_id` から組む。元メッセージの id は `poll_id` だけから取り、
+  無ければ無いものとする（`id` は FCM へ送ったメッセージ自身の id で、元メッセージの id ではない）。本文を載せた
+  `message`（匿名で読める topic で ntfy が送る）でも本文は使わず、取りに行く。
+- **その場で取りに行く**: 取得はプロセスの寿命のスコープで始め、受け口は 9 秒だけ終わりを待つ。FCM の SDK は受け口の
+  処理を 20 秒まで待つが、Doze 中に高優先度のメッセージで与えられる通信の一時的な許可は短いため、保守的に短く取る。
+  待ちきれなければ、取得は止めずにやり直しの仕事も予約する。実行途中のコマンドを途中で切ると、記録済みのため二度と
+  実行されない（§3.4「重複の排除」）ので、受け口の処理枠が尽きても取得は取り消さない。取得に失敗した・カーソルを
+  読めずに取りに行けなかったときも、終わった時点でやり直しの仕事を予約する。予約は WorkManager が受け付けるまで待つ。
+  受信を閉じたあとは予約しない。
+  - 古い topic の購読の解除（「topic の違う `poll_request`」）は取得の待ちとは別に始め、受け口の待ちを延ばさない。
+- **取りに行く前の用意**: 取りに行く前に、受信処理と同じ排他の中で受信パイプラインを用意する（履歴と重複排除の記録を
+  読み込む）。組めない（受信設定が足りない・受信を閉じた・組む途中で失敗した）ときは取りに行かず、やり直しの仕事へ
+  回す。組めないまま取りに行くと、受信処理へ渡せなかったメッセージの先へカーソルが進むため。カーソルは動かない。
+  用意が済んだら受信処理の排他を放してから取りに行く。
+- **受信テストのマーカー**: 取りに行ったメッセージに受信テストのマーカー（§10.5）があれば、復号の前に捨て、受信テストの
+  到達には数えない。受信テストは ntfy アプリ経由の配送を確かめるもので、FCM 経由で取りに行ったマーカーで合格にしない
+  ため。到達として数えるのは UnifiedPush の受け口だけとする。
+- **やり直しの仕事**: WorkManager の仕事で、きっかけを持たずに（topic・時刻・元メッセージの id 無しで）カーソルから
+  取りに行く。expedited（枠が無ければ通常の仕事として走る）で、ネットワーク接続を制約にし、取得の失敗とカーソルを
+  読めないときは 10 秒からの指数バックオフでやり直して、5 回で諦める。サーバが止まっている間は ntfy から FCM も
+  送られず、復旧後に届く次の `poll_request` がカーソルから全部を取りに行くため、長く粘らない。
+  - 一意の名前で予約し、予約済み・実行中の仕事があれば新たに積まない（`KEEP`）。仕事は走った時点のカーソルから
+    全部を取りに行くので、予約済みの 1 本が後から届いた分も拾う。実行中の仕事と重なった `poll_request` は、受け口が
+    始めた取得がプロセスの中で続いていて、直列化により実行中の仕事の取得の後に回るため、後から届いた分もそこで拾う。
+    その取得が失敗したときは、終わった時点で予約し直す。
+  - 仕事の取得もプロセスの寿命のスコープで走らせ、WorkManager が仕事を止めても取得は取り消さない。
+  - 仕事は入力を持たないため、WorkManager の記録に受信の中身は残らない。
+- **配りきれなかったメッセージ**: FCM が端末へ配りきれずに捨てたと知らせてきたとき（`onDeletedMessages`）は、
+  捨てられた分のきっかけが分からないため、やり直しの仕事を予約する。
+- **配送の記録**: FCM のメッセージが届いたときの優先度・送られたときの優先度・FCM が受け付けた時刻と、受け取った
+  時刻をログに残す。high で送ったものが normal へ引き下げられると、Doze 中はメンテナンスの時間枠まで待たされるため、
+  それを観測する。data は丸ごとログに出さない（topic を完全な形で含む、§11）。
+- **取りに行ける設定**: 端末名・共有鍵・keyId に加え、取りに行く先のホストとアクセストークン、受信 topic を決める
+  UnifiedPush のエンドポイントが揃っているときだけ取りに行く。受信 topic はエンドポイントの topic（§8）。
+  UnifiedPush 経由の受信はホストとトークンを要さない（ntfy への接続を ntfy アプリが担う）が、取りに行くには要る。
+  揃っていなければ取りに行かず、やり直しの仕事も予約しない。取得の通信は、取得のたびに最新の設定（ホスト・トークン）で
+  組む。受け取ったメッセージを受信処理へ渡すときに受信パイプラインを組めない（受信設定が足りない）ときは、そのメッセージを
+  渡し終えたことにしない。
+- **FCM の購読**: 受信 topic と同じ名前の FCM topic を購読する。設定から導くあるべき topic と、購読済みの記録（§11）を
+  突き合わせ、何度行っても同じ状態に落ち着くようにする。
+  - **Google Play 開発者サービスが無い端末では FCM に触れない。** 自動の初期化の切り替えも、購読も解除もせず、記録も
+    変えない（すべての情報の消去での自動の初期化の無効化とインストールの削除だけは行う、§11）。有無は FCM の SDK と
+    同じ判定で、Google Play 開発者サービス（`com.google.android.gms`）が FCM のメッセージを送る権限
+    （`com.google.android.c2dm.permission.SEND`）を持っているかで見る。
+  - あるべき topic が購読済みの記録と違えば、前の topic の購読を解除してから新しい topic を購読し、記録してカーソルを置く
+    （「購読を始めたとき」）。前の topic の解除が失敗・時間切れでも、新しい topic の購読へ進む。残った購読は、その topic の
+    `poll_request` で起こされたときに解除する。
+  - 1 回の購読・解除は 10 秒まで終わりを待つ。時間内に終わらなかったときは、FCM が操作を自分の待ち行列に残して
+    再試行を続けるため、依頼済みとして扱う。失敗で終わったとき（例外で完了した）は記録を変えず、次の契機でやり直す。
+  - 時間内に終わらなかった操作だけ、そのあとの終わりを見届ける。依頼済みとして記録した購読があとで失敗で終わったら、
+    ログに残し、記録がまだその topic を指していれば消して、次の突き合わせで購読し直させる。
+  - あるべき topic が無い（受信を設定していない・エンドポイントが無い）のに購読済みなら、購読を解除し、解除を終えた、
+    または依頼できたら記録とカーソルを消す。解除を終えたときは自動の初期化を無効に戻す。依頼できただけのときは、FCM が
+    次の起動で待ち行列の操作をやり直せるよう、その回は有効のまま残す（次の突き合わせで無効に戻る）。解除が失敗で
+    終わったら記録を残し、次の契機でやり直す。**トークンは消さない。** トークンを消すのはすべての情報の消去（§11）だけとする。
+  - 記録と同じなら購読し直さず、カーソルだけを置く（既にあれば残す）。購読するものが無く購読もしていなければ、自動の
+    初期化を無効に戻し、カーソルを消す。
+  - 記録を読み書きできないときはログに残し、次の契機でやり直す。
+  - 突き合わせの契機は、アプリの起動、エンドポイントの払い出し（UnifiedPush の `onNewEndpoint`）、UnifiedPush の登録の
+    解除（`onUnregistered`）、FCM のトークンの更新（`onNewToken`）とする。トークンが更新されたときは、先に購読済みの記録を
+    消してから突き合わせを行い、同じ topic でも購読し直す。topic の購読はトークンに紐づくため。
+  - 突き合わせはプロセスの寿命のスコープで走らせる。受け口（UnifiedPush・FCM）から始めたときは 9 秒だけ終わりを待ち、
+    待ちきれなくても突き合わせは止めない。エンドポイントの払い出しの受け口は、presence の告知（§3.5）と突き合わせを
+    まとめて 1 つの締め切り（9 秒）で区切る。締め切りで告知が途切れても、次の契機で送り直される。
+  - 突き合わせ・古い topic の解除・記録の消去は 1 本ずつ行い、記録と FCM の購読が食い違わないようにする。受信を閉じた
+    あとは何もしない。
+- **トークンの自動の初期化**: マニフェストで FCM の自動の初期化を止め（`firebase_messaging_auto_init_enabled`）、受信を
+  設定していない端末では FCM のトークンを作らず、Google と通信しない。購読するときにだけアプリから自動の初期化を有効にし
+  （FCM が保存し、次の起動からも効く）、以後のトークンの作成と更新を FCM に任せる。購読をやめたとき・購読するものが
+  無いとき・すべての情報の消去では無効に戻す。購読のたびにトークンを取るだけにしないのは、自動の初期化が無効のままだと、
+  起動のたびのトークンの点検（古くなった・アプリの版が変わったときの取り直し）と、終えられなかった購読の操作の
+  やり直しを FCM が行わないため。
+  - FCM のインストール ID による登録（`firebase_messaging_installation_id_enabled`）は有効にしない。トークンの削除と
+    更新の知らせは、トークンの API で受ける。
+  - FCM の通知を Google Play 開発者サービスに代わって出させる設定（`firebase_messaging_notification_delegation_enabled`）は
+    マニフェストで無効にする。Peranta は FCM で通知を受け取らず、起こされて取りに行くだけのため。
+  - Firebase の Analytics は入れない。
 
 ### 3.3 受信（Windows Desktop）
 
@@ -942,6 +1047,7 @@ peranta/
 │  ├─ androidMain/
 │  │  ├─ NotificationListenerService 実装（通知の捕捉）
 │  │  ├─ UnifiedPush 登録 + Receiver
+│  │  ├─ FCM の受け口 + 購読の突き合わせ + やり直しの仕事（WorkManager）
 │  │  ├─ NotificationManager での表示
 │  │  ├─ WorkManager / Foreground Service（送信の確実化）
 │  │  └─ バッテリー最適化除外ハンドリング
@@ -949,14 +1055,18 @@ peranta/
 │     ├─ トレイ常駐 + オートスタート
 │     ├─ WebSocket 購読ループ
 │     └─ Windows ネイティブ通知
-├─ androidApp/                 # Android エントリポイント（送信・受信両対応）
+├─ androidApp/                 # Android エントリポイント（送信・受信両対応）。Firebase の設定（google-services.json）を持つ
 ├─ desktopApp/                 # Compose for Desktop エントリポイント（受信）
 ├─ server/                     # ntfy サーバ設定（server.yml）+ 本番/開発の Docker Compose
 └─ tools/icons/                # アイコンの意匠と生成スクリプト（生成物はコミットする）
 ```
 
 - **共有できるもの**: データモデル、シリアライズ、ntfy との送受信（Ktor は commonMain で動く）、暗号化ロジック、フィルタルール、設定。
-- **プラットフォーム固有**: 通知の「捕捉」（Android の NLS のみ）、UnifiedPush 登録（Android のみ）、通知の「表示」方法、常駐の作り方。
+- **プラットフォーム固有**: 通知の「捕捉」（Android の NLS のみ）、UnifiedPush 登録と FCM の購読・受け口（Android のみ）、通知の「表示」方法、常駐の作り方。
+  FCM で起こされたときに取りに行く処理（カーソル・取り直し・同じ秒の再返却の扱い）は commonMain に置き、Android は受け口・
+  カーソルの保存・購読・やり直しの仕事だけを持つ。
+- `google-services.json` は Firebase のプロジェクトとアプリを指す識別子で、秘密を含まないためリポジトリに含める。
+  Google Services Gradle プラグインがこれを読んで `androidApp` のリソースを組む。
 - UI（タイムライン・設定・ペアリング・アプリフィルタ・動作チェック）は **Compose Multiplatform** で Android/Desktop 共有（§10）。
 
 ### 主要ライブラリ
@@ -968,6 +1078,7 @@ peranta/
 | 非同期 | kotlinx.coroutines |
 | UI | Compose Multiplatform |
 | UnifiedPush | `org.unifiedpush.android:connector` 系 |
+| FCM | `com.google.firebase:firebase-messaging`（BoM を使わず版を直接指定し、Analytics は入れない）+ Google Services Gradle プラグイン |
 | 設定保持 | `com.russhwolf:multiplatform-settings`（kindleripper で実績あり） |
 | 暗号 | cryptography-kotlin（whyoleg）— AES-GCM を各プラットフォームのネイティブ実装（JCA）に委譲 |
 
@@ -1112,6 +1223,7 @@ peranta-blob-{random}          # 画像/ファイル転送の暗号化 blob 置�
   （UnifiedPush の配送として扱われる `?up=1` 付きの publish は除く。§8）。
   deny-all の topic なのでこのメッセージは本文を持たない `poll_request` になり、Google には topic 名・メッセージ id・
   時刻・優先度だけが渡る。FCM へのメッセージは Android 宛に限らず全 topic の publish について送られる。
+  Android は自分の受信 topic と同じ名前の FCM topic を購読し、これで起こされて取りに行く（§3.2「FCM 経由」）。
   - ntfy が FCM へ high で送るのは優先度 4 以上のメッセージだけで、それ未満は normal になり Doze 中は
     メンテナンスの時間枠まで待たされる。Peranta は宛先に依らず全 publish に優先度 4 を付ける。FCM のメッセージは
     その topic を購読している Android にしか届かず、Desktop は ntfy の優先度を見ないため、宛先で分けない。
@@ -1652,6 +1764,20 @@ Desktop はこのファイルを持たない（履歴に残らない id はプ�
 - 「すべての情報の消去」での削除は、書き直しと排他にする。書き直しの最中なら終わるのを待ってから消し、
   書き直しの置き換えが消したあとに古い内容を戻さないようにする。
 
+### FCM のカーソルと購読状態
+
+Android は、FCM で起こされたときに取りに行く位置（§3.2「FCM 経由」のカーソル）と、購読中の FCM topic を、
+設定とは別の `SharedPreferences`（`peranta-poll`）に置く。Desktop は持たない。
+
+- 設定と同じ場所には置かない。設定の保存は全項目を書き戻すため、並行する設定の保存（エンドポイントの払い出しで
+  読んでから書き戻す保存など）が、カーソルを古い値へ戻しうる。
+- 書き込みは同期（`commit`）で行い、書き終えてから戻る。`apply()` はディスクへの書き込みを後回しにして戻るため、
+  書き終える前にプロセスが止められるとカーソルが失われる。書き込めなかったときは失敗として扱う（カーソルは
+  保存できなかったものとして次に古い位置から取り直し、購読の記録は変えずに次の契機でやり直す）。
+- カーソルは 1 つの JSON 文字列で、受信 topic と、位置がメッセージ id か時刻（UNIX 秒）かを項目の名前で持つ。
+  壊れた値・形の合わない値は無いものとして扱う（§3.2）。本文は含まない。
+- FCM と Firebase Installations も、自分の名前で端末に置くものを持つ（「すべての情報の消去」で消さず、残りうるもの）。
+
 ### ログ
 
 動作を追う記録は、Desktop はアプリのデータ領域の `logs\peranta.log`（サイズ超過で世代ローテーション）へ、
@@ -1696,6 +1822,9 @@ Android は logcat へ出す。Desktop は UI スレッドが止まったとき�
 | 送る中身の平文コピー | データ領域の `clipboard`（貼り付け画像、§10.1） | `cacheDir/outgoing`（転送スプール、§4.3） |
 | ログ | データ領域の `logs` | 端末に書かない |
 | 送信の再送キュー | 持たない | WorkManager の記録（入力にアプリ名・通知タイトルが平文で載る、§3.1） |
+| FCM のカーソルと購読状態 | 持たない | `peranta-poll` の `SharedPreferences`（「FCM のカーソルと購読状態」） |
+| やり直しの仕事 | 持たない | WorkManager の仕事を取り消す（入力は持たない、§3.2「FCM 経由」） |
+| FCM の購読・トークン・インストール | 持たない | 自動の初期化を無効に戻し、端末内の消去を済ませてから、購読の解除・トークンの削除・Firebase のインストールの削除を Google 側へ求める（§3.2「FCM 経由」） |
 
 - 秘密は保護済みの置き場と素の置き場の両方を消す。設定ストアの外に保管する実装もあるため、
   設定ストアの消去とは別に秘密の保管庫へも消去を求める。
@@ -1713,7 +1842,39 @@ Android は logcat へ出す。Desktop は UI スレッドが止まったとき�
 - 実行前に、消える対象・取り消せないこと・つなぎ直しに QR の読み取りが要ることを確認ダイアログで断る。
 - 消したあとはアプリを終了する。稼働中の受信経路が消す前の鍵とトークンを握ったまま動き続けるのを
   避けるため、消去より先に受信を閉じる（Windows は受信機の close を待ち、Android は UnifiedPush の
-  登録を解いて受信パイプラインを捨てる）。次の起動は初期設定から始まる。
+  登録を解いてから受信を閉じる）。次の起動は初期設定から始まる。
+- Android で受信を閉じると、受信処理の排他の中で受信パイプラインを捨てて閉じた印を立て、以後そのプロセスでは
+  受信処理（UnifiedPush 経由・FCM 経由の取得）もパイプラインの組み立ても、FCM の購読の突き合わせも、やり直しの
+  仕事の予約も行わない。消したあとに履歴・重複排除キー・カーソルが書き戻らないようにするため。進行中の受信処理と
+  取得は終わるのを待ってから消す。進行中の購読の突き合わせは取り消す。
+- **Android の消去は途中で止まらない。** 画面が先に破棄されても、取り消せない文脈で終了まで走らせる。
+  **消去中は画面を操作できない。** 消去を始める前に、プロセス全体の消去中の印を立て、画面を全面の「消去しています」の
+  表示だけに切り替え、戻る操作も受けない。消去の途中で設定画面などを操作できると、消した設定ストアへ値が書き戻されうる
+  ため。途中で画面が作り直されても、印が立っていれば UnifiedPush の登録や受信の用意をせず、消去中の表示だけを出す。
+  UnifiedPush の受け口も、受信を閉じたあとはエンドポイントの払い出し・登録の解除を受けても設定へ書かない。
+  順序は次のとおり。
+  1. UnifiedPush の登録を解き、受信を閉じる。
+  2. 購読済みの FCM topic を記録から読む。
+  3. 端末内の消去をすべて済ませる: 購読状態・カーソル・やり直しの仕事・送信の再送キュー・設定と秘密・
+     タイムライン履歴・重複排除の記録・キャッシュ。あわせて FCM の自動の初期化を無効に戻す（有効のままだと、次の起動で
+     FCM がトークンを作り直す）。これは端末内の切り替えで、Google Play 開発者サービスの有無に依らず行う。
+  4. Google 側の登録を手放す: 2 で読んだ topic の購読の解除、トークンの削除、Firebase のインストールの削除。
+     通信を伴うため最善努力とし、1 つずつ 5 秒で区切って、失敗しても次へ進む。購読の解除とトークンの削除は
+     Google Play 開発者サービスが無い端末では行わない。インストールの削除は Google Play 開発者サービスを介さないため、
+     どの端末でも行う。
+  5. 終了の直前に、端末内の消去（送信の再送キュー・設定と秘密・タイムライン履歴・重複排除の記録・キャッシュ）を
+     もう一度行う。4 の待ちの間に終わった裏の処理の書き込みを消すため。設定を消したあとは中断せずに終了まで進む。
+  6. アプリを終了する。
+- Firebase（FCM と Firebase Installations）が自分の名前で端末に置くものは、Peranta が作る名前ではないため消さない。
+  4 が成功すれば FCM と Firebase Installations が自分で中身を空にするが、通信できずに終えられなかったときは次のものが
+  残りうる。
+  - FCM の `SharedPreferences`（`com.google.android.gms.appid` など）: トークンと、終えられなかった購読・解除の操作の
+    待ち行列（topic 名を含む）。
+  - FCM の `SharedPreferences`（`com.google.firebase.messaging`）: 自動の初期化の切り替え（3 で無効にした値）。
+  - Firebase Installations のファイル（`PersistedInstallation.*.json`）: インストール ID とその認証情報。
+  - Google 側: 購読とトークン・インストールの登録。購読が残った topic へ publish があると、ntfy の `poll_request` が
+    消去した端末へ届きうる。アプリは設定を持たないため取りに行かず、その topic の購読を解除する（§3.2「FCM 経由」の
+    「topic の違う `poll_request`」）。
 
 ---
 
@@ -1868,7 +2029,7 @@ MSI は版数が major.minor.patch に限られるため組まない（Desktop �
 |--------|------|
 | 中継サーバ | ntfy（公式 Docker イメージ）on Linux, Docker Compose 常駐, Caddy で TLS 終端 |
 | サーバ認証 | ntfy アクセストークン + `auth-default-access: deny-all` |
-| 受信 push（Android） | UnifiedPush（ntfy ディストリビュータ）|
+| 受信 push（Android） | UnifiedPush（ntfy ディストリビュータ）+ FCM（本文を持たない `poll_request` で起こされ、ntfy へ取りに行く）|
 | 通知捕捉（Android 送信） | NotificationListenerService |
 | クライアント共通 | Kotlin Multiplatform（Ktor Client / kotlinx.serialization / coroutines）|
 | Android 要件 | minSdk 30（Android 11）/ targetSdk は最新安定 |
@@ -1906,6 +2067,16 @@ MSI は版数が major.minor.patch に限られるため組まない（Desktop �
 - 任意の通知: `adb shell cmd notification post -t '<タイトル>' <タグ> '<本文>'`（`--style bigtext|messaging` 等も可。post された通知の key は `0|pkg|id|tag|uid` 形式でペイロード仕様と一致することを API 34 エミュレータで確認済み）
 - SMS 受信: `adb emu sms send <発信元番号> '<本文>'`（既定 SMS アプリがアクションボタン付きの通知を post するため、アクション発火・返信の検証にもそのまま使える）
 - 暗号文の手動 publish: アプリと同形式の Envelope を組み立てて POST する小さなスクリプトを使う（GUI 動作確認用）
+- 設定の注入: debug ビルド限定の受け口へ
+  `adb shell am broadcast -a to.sava.peranta.DEBUG_CONFIG -p to.sava.peranta --es host <ホスト> --ei port <ポート> --es tls false --es token <トークン> --es keyB64 <共有鍵の base64> --es keyId <keyId> --es device <端末名>`
+  を送ると、渡した項目だけを設定へ書き込み、反映後の主要な値（共有鍵・トークン・エンドポイントは有無だけ）を結果として返す。ほかに送信設定・
+  フィルタの項目も渡せる。`--es endpoint <エンドポイント URL>` を渡すと、ntfy アプリを介さずに UnifiedPush の
+  エンドポイント（受信 topic、§8）を置ける。下記の DEBUG_POLL が取りに行く先になる
+- FCM で起こされたときの経路: debug ビルド限定の受け口へ
+  `adb shell am broadcast -a to.sava.peranta.DEBUG_POLL -p to.sava.peranta --es topic <受信 topic> --el time <UNIX 秒> --es pollId <元メッセージの id>`
+  を送ると、FCM の受け口と同じ経路（取りに行く処理と、待ちきれない・失敗したときのやり直しの仕事の予約）が走る。
+  extra はどれも省ける（省いた値はきっかけに無いものとして扱う）。FCM を通さずに、エミュレータからローカルの ntfy
+  （`10.0.2.2:8090`）への取得から受信処理までを確かめられる
 - ntfy 疎通: publish は `curl -d '<body>' http://localhost:<port>/<topic>`、購読は `curl -s http://localhost:<port>/<topic>/json`
 - アプリ側にも debug ビルド限定で「テスト通知を送る」ボタンを用意する。
 

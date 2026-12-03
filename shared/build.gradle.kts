@@ -45,6 +45,7 @@ kotlin {
                 implementation(libs.multiplatform.settings.noArg)
                 implementation(libs.androidx.work.runtime)
                 implementation(libs.unifiedpush.connector)
+                implementation(libs.firebase.messaging)
             }
         }
         jvmMain {

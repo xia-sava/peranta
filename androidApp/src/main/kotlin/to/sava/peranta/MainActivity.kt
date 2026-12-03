@@ -23,11 +23,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,13 +40,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import to.sava.peranta.android.AndroidAttachmentActions
 import to.sava.peranta.android.AndroidAttachmentReceive
 import to.sava.peranta.android.AndroidHealthChecker
@@ -53,6 +60,7 @@ import to.sava.peranta.android.AndroidWizardSetupProvider
 import to.sava.peranta.android.AttachmentTransferService
 import to.sava.peranta.android.CompanionAssociation
 import to.sava.peranta.android.EXTRA_SCROLL_ITEM_ID
+import to.sava.peranta.android.PerantaFcm
 import to.sava.peranta.android.PerantaReceive
 import to.sava.peranta.android.PerantaSend
 import to.sava.peranta.android.PerantaUnifiedPush
@@ -128,6 +136,16 @@ private const val COMPANION_UNAVAILABLE_MESSAGE =
 private const val RECEIVE_NOT_READY_MESSAGE =
     "受信の設定が完了すると通知が表示されます。設定から続きを行ってください"
 
+/** すべての情報の消去を進めている間、画面に出す文言（§11）。 */
+private const val ERASING_MESSAGE = "消去しています"
+
+/**
+ * すべての情報の消去（§11）を進めているか。プロセス全体で 1 つを持ち、画面を作り直しても（新しいインスタンスでも）
+ * true の間は [ErasingScreen] だけを出し、戻る操作も受けない。消去の途中で設定画面などを操作できると、消した
+ * 設定ストアへ値が書き戻されうるため。立てたら下ろさない（消去のあとはアプリを終了する）。
+ */
+private var erasingAllData by mutableStateOf(false)
+
 /** SAF 保存要求中の blobId を Activity 再生成越しに引き継ぐための保存キー。 */
 private const val KEY_PENDING_SAVE_BLOB_ID = "pendingSaveBlobId"
 
@@ -171,6 +189,32 @@ private fun overlaySaver(share: Overlay.Share?): Saver<Overlay?, String> = Saver
         }
     },
 )
+
+/**
+ * すべての情報の消去（§11）を進めている間の全画面の表示。消去は終わるとアプリを終了するため、ここから先の画面は無い。
+ * 戻る操作は受けずに捨てる。
+ */
+@Composable
+private fun ErasingScreen() {
+    BackHandler(enabled = true) {}
+    PerantaTheme {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .safeDrawingPadding(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                CircularProgressIndicator()
+                Text(text = ERASING_MESSAGE, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -240,6 +284,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // 消去の途中で作り直されたときは、UnifiedPush の登録や受信の用意をせず、消去中の表示だけを出す（§11）。
+        if (erasingAllData) {
+            setContent { ErasingScreen() }
+            return
+        }
         pendingScrollItemId = consumeScrollItemId(intent)
 
         val config = androidConfigRepository().load()
@@ -285,6 +334,11 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            // 消去の途中は、ほかの画面を組まずに消去中の表示だけを出す（§11）。
+            if (erasingAllData) {
+                ErasingScreen()
+                return@setContent
+            }
             // 更新の適用（ダウンロード・照合・インストーラ起動）の進み具合（§12）。
             val updateInstallState by updater.installState.collectAsState()
             // シェル内の現在地。設定を離れる遷移でも再生成後に生存させるため rememberSaveable で保持する。
@@ -827,20 +881,39 @@ class MainActivity : ComponentActivity() {
      * 端末に残る情報を全て消してアプリを終了する（§11）。次の起動は初期設定から始まる。
      * 通知リスナーはアプリの終了後もシステムが再びつなぎうるが、共有鍵を失った状態では何も送らない。
      *
-     * 消す前に UnifiedPush の登録を解いて受信パイプラインを捨てるのは、稼働したままだと
-     * 消したあとの通知が履歴へ書き戻されるため。
+     * 消す前に UnifiedPush の登録を解いて受信を閉じるのは、稼働したままだと消したあとの通知が履歴・重複排除キー・
+     * カーソルへ書き戻されるため。端末内の消去をすべて済ませてから、FCM の購読・トークン・インストールを Google 側で
+     * 手放す。通信を待つ後半が終わらなくても、端末内の消去は済んでいる。その待ちの間に終わった裏の処理が書き込んだ
+     * ものを消すため、終了の直前に端末内の消去をもう一度行う。
+     * 途中で画面が破棄されても止まらないよう、取り消せない文脈で終了まで走らせる。始める前にプロセス全体の消去中の印
+     * （[erasingAllData]）を立てて画面を消去中の表示へ切り替え、消去の途中で設定などを操作できないようにする。
      */
     private fun resetAllAndExit() {
+        erasingAllData = true
         lifecycleScope.launch {
-            PerantaUnifiedPush.unregister(this@MainActivity)
-            PerantaReceive.reset()
-            eraseSendRetryQueue(this@MainActivity)
-            androidConfigRepository().clear()
-            eraseTimelineFiles(filesDir)
-            eraseSeenIdFiles(filesDir)
-            eraseCachedAppData(cacheDir)
-            finishAffinity()
-            exitProcess(0)
+            withContext(NonCancellable) {
+                PerantaUnifiedPush.unregister(this@MainActivity)
+                PerantaReceive.close()
+                val fcmRelease = PerantaFcm.eraseLocalState(this@MainActivity)
+                eraseDeviceData()
+                PerantaFcm.releaseRemoteState(this@MainActivity, fcmRelease)
+                eraseDeviceData()
+                finishAffinity()
+                exitProcess(0)
+            }
         }
+    }
+
+    /**
+     * 端末内の消去のうち、FCM の状態を除くもの（§11）。送信の再送キュー → 設定と秘密 → タイムライン履歴 →
+     * 重複排除の記録 → キャッシュの順に消す。設定を消したあとは中断点を置かない。呼び出し側が続けて終了するまで、
+     * 同じスレッドで動くほかの処理を割り込ませないため。
+     */
+    private suspend fun eraseDeviceData() {
+        eraseSendRetryQueue(this)
+        androidConfigRepository().clear()
+        eraseTimelineFiles(filesDir)
+        eraseSeenIdFiles(filesDir)
+        eraseCachedAppData(cacheDir)
     }
 }

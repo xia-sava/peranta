@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "883428162819",
+    "project_id": "sava-notify",
+    "storage_bucket": "sava-notify.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:883428162819:android:b2491bc309e9561a27fd36",
+        "android_client_info": {
+          "package_name": "to.sava.peranta"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBlBmQ-o1yuFdW-y2L2D82T7DxHDoRhoLE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

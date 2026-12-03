@@ -69,8 +69,8 @@ internal const val DEDUPE_CAPACITY = 1000
 /**
  * Envelope デコード → 復号 → 宛先/失効検証 → タイムライン反映までの受信中核。
  * Envelope の入手経路は問わない。Desktop は [ntfy] の WebSocket 購読（[start]）で、
- * Android は UnifiedPush のコールバックから [loadHistory] + [handleEvent] を直接呼んで駆動する。
- * UnifiedPush 駆動時は購読しないため [ntfy] は null でよい。
+ * Android は UnifiedPush のコールバックと、FCM で起こされたときの取得（[PollCatchUp]）から
+ * [loadHistory] + [handleEvent] を直接呼んで駆動する。Android は購読しないため [ntfy] は null でよい。
  * 各段階を kermit で構造化ログに残す。本文とタイトルはどの重大度でも出さない（§11）。
  *
  * [persistSensitiveHistory] が false（既定）のとき、OTP・SMS の本文は履歴保存時に伏せる（§11）。
@@ -137,7 +137,7 @@ class ReceivePipeline(
     /**
      * 保存済み履歴と、[seenIdStore] に記録した失効前の重複排除キーを読み込み、タイムラインと重複排除の
      * 初期状態を作る。購読は行わない。
-     * UnifiedPush 駆動時はメッセージ処理の前にこれを呼び、履歴に対する重複排除を効かせる。
+     * 購読せずに駆動する（Android）ときはメッセージ処理の前にこれを呼び、履歴に対する重複排除を効かせる。
      *
      * 記録から読んだキーは履歴より後に、既知でも末尾へ置き直して入れる。サーバから再び届きうるのは
      * 失効前のこれらのキーで、上限（[DEDUPE_CAPACITY]）を超えて淘汰されるときに古い履歴より先に

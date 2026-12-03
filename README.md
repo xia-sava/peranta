@@ -14,7 +14,8 @@ Kotlin Multiplatform + Compose Multiplatform で Android と Windows Desktop を
 
 ## 特徴
 
-- **中継は自分の ntfy サーバだけ**。Google / Apple のプッシュ基盤を経由しない
+- **中継は自分の ntfy サーバだけ**。Android を起こすのに FCM も使うが、Google に渡るのは本文を持たない
+  メッセージだけで、本文は起こされた端末が自分のサーバから取りに行く
 - **E2E 暗号化が必須**（AES-GCM 256bit）。サーバに置かれるのは暗号文だけで、鍵は端末しか持たない
 - **受信側から操作できる**。PC のトーストから「通知を消す」「返信する」「通知のアクションを実行する」が
   そのまま行え、スマホ側の元通知にも反映される
@@ -28,18 +29,23 @@ Kotlin Multiplatform + Compose Multiplatform で Android と Windows Desktop を
 flowchart LR
     Phone["📱 Android スマホ<br>通知・SMS を捕捉"]
     Server["🖥️ 自分の ntfy サーバ<br>暗号文しか通らない"]
+    FCM["☁️ FCM<br>本文を持たない"]
     PC["💻 Windows PC"]
     Tablet["📱 Android タブレット"]
 
     Phone -- "E2E 暗号化して publish" --> Server
     Server -- "WebSocket" --> PC
     Server -- "UnifiedPush" --> Tablet
+    Server -- "本文なしで知らせる" --> FCM
+    FCM -- "起こす" --> Tablet
+    Tablet -- "取りに行く" --> Server
     PC -. "消す・返信する" .-> Server
     Server -. "スマホの元通知へ反映" .-> Phone
 ```
 
 端末どうしは直接つながらず、すべて自分の ntfy サーバを介する。サーバは暗号文を素通しするだけで、
-本文を復号する鍵を持たない。
+本文を復号する鍵を持たない。Android は ntfy アプリ（UnifiedPush）から届くのに加え、FCM で
+起こされて自分のサーバへ取りに行く。FCM には本文を流さない。
 
 ## 動作環境
 
@@ -50,7 +56,9 @@ flowchart LR
 | サーバ | Docker の動く Linux 1 台 + ドメイン |
 
 Android での受信には UnifiedPush ディストリビュータとして
-[ntfy アプリ](https://f-droid.org/packages/io.heckel.ntfy/) が必要。
+[ntfy アプリ](https://f-droid.org/packages/io.heckel.ntfy/) が必要（受信に使う topic も ntfy アプリが払い出す）。
+Google Play 開発者サービスのある端末では、あわせて FCM でも起こされる。FCM で起こすには、サーバの ntfy に
+FCM のサービスアカウント鍵を渡す（[`server/README.md`](server/README.md) の「FCM で Android を起こす」）。
 
 ## インストール
 
@@ -93,6 +101,8 @@ Play ストアには出していないため、Android では初回インスト�
   引き上げている。本文の長い通知やアクション付きの通知は上限に触れることがある
 - **レート制限**。通知の多い端末では無料枠の上限に達しうる
 - **メタデータは残る**。本文は読めなくとも、いつどれだけ通知が流れたかはサーバ側に見える
+- **FCM では起こされない**。ntfy.sh が送る FCM は ntfy.sh 自身の Firebase プロジェクト宛てで、Peranta には届かない。
+  Android の受信は ntfy アプリ（UnifiedPush）経由だけになる
 
 試すには手軽なので、まず動かしてみて、常用するなら自前サーバへ移すのがよい。
 ホスト名を変えるだけで移行できる（共有鍵とトピック名は QR で配り直す）。

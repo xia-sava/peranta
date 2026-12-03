@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.MessagingReceiver
 import org.unifiedpush.android.connector.data.PushEndpoint
@@ -23,9 +24,14 @@ class PerantaUnifiedPushReceiver : MessagingReceiver() {
 
     /**
      * 払い出されたエンドポイント URL を設定へ保存する（§8）。
-     * これが自分の受信 topic であり、presence での配布（M7）はここを起点にする。
+     * これが自分の受信 topic であり、presence での配布（§3.5）と FCM の購読（§3.2「FCM 経由」）はここを起点にする。
      */
     override fun onNewEndpoint(context: Context, endpoint: PushEndpoint, instance: String) {
+        // 受信を閉じたあと（すべての情報の消去の途中、§11）は、消した設定へエンドポイントを書き戻さない。
+        if (PerantaReceive.isClosed) {
+            log.i { "receive closed; ignoring new endpoint" }
+            return
+        }
         val appContext = context.applicationContext
         log.i { "new endpoint received (instance=$instance)" }
         val repo = androidConfigRepository(appContext)
@@ -33,7 +39,13 @@ class PerantaUnifiedPushReceiver : MessagingReceiver() {
         val pendingResult = goAsync()
         scope.launch {
             try {
-                announcePresence(appContext)
+                // 受け口の処理枠に収めるため、告知と購読の突き合わせをまとめて 1 つの締め切りで区切る。
+                // 突き合わせはプロセスの寿命のスコープで続き、告知は次の契機で送り直される（§3.5）。
+                withTimeoutOrNull(RECEIVER_WAIT) {
+                    val subscription = PerantaFcm.requestSubscriptionSync(appContext)
+                    announcePresence(appContext)
+                    subscription.join()
+                } ?: log.i { "new endpoint follow-up still running after $RECEIVER_WAIT" }
             } finally {
                 pendingResult.finish()
             }
@@ -63,10 +75,24 @@ class PerantaUnifiedPushReceiver : MessagingReceiver() {
         PerantaUnifiedPush.reportRegistrationFailed(context)
     }
 
+    /** エンドポイントを設定から消し、受信 topic を失ったので FCM の購読もやめる（§3.2「FCM 経由」）。 */
     override fun onUnregistered(context: Context, instance: String) {
+        // 受信を閉じたあと（すべての情報の消去の途中、§11）は、消した設定を書き戻さない。
+        if (PerantaReceive.isClosed) {
+            log.i { "receive closed; ignoring unregistration" }
+            return
+        }
         log.i { "unifiedpush unregistered (instance=$instance)" }
         val appContext = context.applicationContext
         val repo = androidConfigRepository(appContext)
         repo.save(repo.load().copy(unifiedPushEndpoint = null))
+        val pendingResult = goAsync()
+        scope.launch {
+            try {
+                PerantaFcm.awaitSubscriptionSync(appContext)
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 }

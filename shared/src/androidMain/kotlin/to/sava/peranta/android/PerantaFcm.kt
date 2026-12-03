@@ -1,0 +1,351 @@
+package to.sava.peranta.android
+
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.work.await
+import co.touchlab.kermit.Logger
+import com.google.android.gms.tasks.Task
+import com.google.firebase.installations.FirebaseInstallations
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import to.sava.peranta.platform.failureForLog
+import to.sava.peranta.platform.ioDispatcher
+import to.sava.peranta.platform.topicForLog
+import to.sava.peranta.receive.PollCatchUpResult
+import to.sava.peranta.receive.PollTrigger
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.time.Duration
+
+/** Google Play 開発者サービスのパッケージ名。 */
+private const val GMS_PACKAGE = "com.google.android.gms"
+
+/** FCM のメッセージを送る側が持つ権限。Google Play 開発者サービスがこれを持っていれば FCM を使える。 */
+private const val FCM_SEND_PERMISSION = "com.google.android.c2dm.permission.SEND"
+
+/**
+ * Google Play 開発者サービスがあり、FCM を使えるか。FCM の SDK が自分で確かめるときと同じ判定で、
+ * Google Play 開発者サービスが FCM のメッセージを送る権限を持っているかを見る。
+ */
+private fun isGooglePlayServicesPresent(context: Context): Boolean =
+    context.packageManager.checkPermission(FCM_SEND_PERMISSION, GMS_PACKAGE) == PackageManager.PERMISSION_GRANTED
+
+/** すべての情報の消去の前半（[PerantaFcm.eraseLocalState]）から後半（[PerantaFcm.releaseRemoteState]）へ渡すもの。 */
+class FcmRelease internal constructor(
+    /** 購読済みの記録にあった topic。後半で購読を解除する。 */
+    internal val topic: String?,
+)
+
+/**
+ * FCM で起こされたときの取得と、FCM の購読の管理（§3.2「FCM 経由」）。判断は [PollWake] と [FcmSubscriptionSync] が持ち、
+ * ここは Android と Firebase への配線だけを持つ。
+ *
+ * 購読を始めるときにだけ FCM のトークンを自動で作って保つよう切り替え、受信を設定していない端末では Google と
+ * 通信しない（マニフェストで自動の初期化を止めている）。Google Play 開発者サービスの無い端末では FCM に触れない。
+ */
+object PerantaFcm {
+
+    private val log = Logger.withTag("PerantaFcm")
+
+    /** 取得はプロセスの寿命のスコープで走らせる。受け口の処理枠が尽きても、消去のときも取り消さない。 */
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    /**
+     * 購読の突き合わせ・古い topic の解除・時間内に終わらなかった購読のあとの失敗の始末を走らせるスコープ。
+     * すべての情報の消去が進行中のものを取り消してから記録を消せるよう、取得のスコープとは分ける。
+     */
+    private val subscriptionScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    @Volatile
+    private var sharedSync: FcmSubscriptionSync? = null
+
+    @Volatile
+    private var sharedWake: PollWake? = null
+
+    /** プロセス内で共有する購読の突き合わせ。排他を共有するため 1 つだけ作る。 */
+    private fun subscriptionSync(appContext: Context): FcmSubscriptionSync =
+        sharedSync ?: synchronized(this) {
+            sharedSync ?: FcmSubscriptionSync(
+                operations = FirebaseFcmOperations(appContext, log) { what, block -> launchSubscriptionWork(what, block) },
+                record = SharedPreferencesFcmSubscriptionRecord(appContext),
+                desiredTopic = { pollReceiveTopicOf(androidConfigRepository(appContext).load()) },
+                isClosed = { PerantaReceive.isClosed },
+                initializeCursor = { PerantaReceive.initializePollCursor(appContext) },
+                clearCursor = { clearPollCursor(appContext) },
+            ).also { sharedSync = it }
+        }
+
+    private fun pollWake(appContext: Context): PollWake =
+        sharedWake ?: synchronized(this) {
+            sharedWake ?: PollWake(
+                scope = scope,
+                catchUp = { trigger -> catchUp(appContext, trigger) },
+                scheduleRetry = { scheduleCatchUpWork(appContext) },
+            ).also { sharedWake = it }
+        }
+
+    /**
+     * FCM（または debug ビルド限定の受け口）に起こされたときに、[trigger] をきっかけに受信 topic を取りに行く
+     * （[PollWake.handle]）。[delivery] は FCM の配送の情報で、FCM 以外から起こされたときは null。
+     */
+    suspend fun handleWake(context: Context, trigger: PollTrigger, delivery: FcmDelivery?) {
+        pollWake(context.applicationContext).handle(trigger, delivery)
+    }
+
+    /**
+     * やり直しの仕事（[PollCatchUpWorker]）を予約し、予約の完了を待つ。受信を閉じたあとは予約しない。
+     * 予約できなかったときはログに残す。
+     */
+    suspend fun scheduleCatchUpWork(context: Context) {
+        if (PerantaReceive.isClosed) return
+        try {
+            PollCatchUpWorker.enqueue(context.applicationContext).await()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            log.w { "failed to schedule poll catch-up work (${failureForLog(error)})" }
+        }
+    }
+
+    /**
+     * [trigger] をきっかけに取りに行く処理を、プロセスの寿命のスコープで始める。呼び出し側が待つのをやめても止めない。
+     * 結果は [catchUp] と同じ。
+     */
+    internal fun startCatchUp(context: Context, trigger: PollTrigger): Deferred<PollCatchUpResult?> {
+        val appContext = context.applicationContext
+        return scope.async { catchUp(appContext, trigger) }
+    }
+
+    /**
+     * [trigger] をきっかけに取りに行く（[PerantaReceive.catchUp]）。想定外の例外で終わったときはログに残して null を返す。
+     * 解除すべき topic（[staleTopicAfterCatchUp]）があれば、取得の待ちとは別に解除を始める。
+     */
+    private suspend fun catchUp(appContext: Context, trigger: PollTrigger): PollCatchUpResult? {
+        val result = try {
+            PerantaReceive.catchUp(appContext, trigger)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            // 例外そのものは流さない。ktor の例外メッセージには接続先 URL（＝完全な topic）が載る（§11）。
+            log.w { "poll catch-up failed (${failureForLog(error)})" }
+            null
+        }
+        staleTopicAfterCatchUp(result, trigger, PerantaReceive.isClosed)?.let { topic ->
+            releaseStaleTopic(appContext, topic, resync = result is PollCatchUpResult.NotConfigured)
+        }
+        return result
+    }
+
+    /**
+     * [topic] の FCM 購読を解除する処理を始める（[FcmSubscriptionSync.unsubscribeStale]）。購読済みの記録を消したとき、
+     * または [resync] のときは、続けて突き合わせを行う。
+     */
+    private fun releaseStaleTopic(appContext: Context, topic: String, resync: Boolean) {
+        launchSubscriptionWork("stale topic release") {
+            val sync = subscriptionSync(appContext)
+            val recordCleared = sync.unsubscribeStale(topic)
+            if (recordCleared || resync) sync.reconcile()
+        }
+    }
+
+    /**
+     * 購読の突き合わせ（[FcmSubscriptionSync.reconcile]）をプロセスの寿命のスコープで始める。呼び出し側は終わりを
+     * 待たずに戻ってよい。
+     */
+    fun requestSubscriptionSync(context: Context): Job {
+        val appContext = context.applicationContext
+        return launchSubscriptionWork("subscription sync") { subscriptionSync(appContext).reconcile() }
+    }
+
+    /**
+     * 購読の突き合わせを始め、[RECEIVER_WAIT] だけ終わりを待つ。待ちきれなくても突き合わせは止めない。
+     * 受け口の処理枠の中で呼ぶ。
+     */
+    suspend fun awaitSubscriptionSync(context: Context) {
+        awaitWithinReceiverWait("subscription sync", requestSubscriptionSync(context))
+    }
+
+    /**
+     * FCM のトークンが新しくなったときに、購読済みの記録を消してから突き合わせを行う（topic の購読はトークンに
+     * 紐づくため、同じ topic でも購読し直す）。[RECEIVER_WAIT] だけ終わりを待ち、待ちきれなくても止めない。
+     */
+    suspend fun onTokenRefreshed(context: Context) {
+        val appContext = context.applicationContext
+        val job = launchSubscriptionWork("token refresh") {
+            val sync = subscriptionSync(appContext)
+            sync.forgetSubscription()
+            sync.reconcile()
+        }
+        awaitWithinReceiverWait("token refresh", job)
+    }
+
+    /**
+     * すべての情報の消去の前半（§11）。受信を閉じた（[PerantaReceive.close]）あとに呼ぶ。進行中の購読の突き合わせを
+     * 取り消してから、購読済みの記録を読んで消し、トークンの自動の初期化を無効に戻し、カーソルを消して、やり直しの
+     * 仕事を取り消す。カーソルの消去は進行中の取得が終わるのを待つため、その取得が失敗して予約した仕事もここで
+     * 取り消せる。Google 側の登録を手放す後半（[releaseRemoteState]）へ渡すものを返す。
+     */
+    suspend fun eraseLocalState(context: Context): FcmRelease {
+        val appContext = context.applicationContext
+        subscriptionScope.coroutineContext.cancelChildren()
+        val topic = subscriptionSync(appContext).eraseLocal()
+        clearPollCursor(appContext)
+        PollCatchUpWorker.cancelAll(appContext)
+        return FcmRelease(topic)
+    }
+
+    /**
+     * すべての情報の消去の後半（§11）。端末内の消去をすべて済ませてから呼ぶ。記録にあった topic の購読の解除・
+     * トークンの削除・インストールの削除を、1 回ずつ時間を区切って最善努力で行う（[FcmSubscriptionSync.releaseRemote]）。
+     */
+    suspend fun releaseRemoteState(context: Context, release: FcmRelease) {
+        subscriptionSync(context.applicationContext).releaseRemote(release.topic)
+    }
+
+    /** カーソルを消す。消せなかったときはログに残して続ける。 */
+    private suspend fun clearPollCursor(appContext: Context) {
+        try {
+            PerantaReceive.clearPollCursor(appContext)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            log.w { "failed to clear poll cursor (${failureForLog(error)})" }
+        }
+    }
+
+    /** [block] を購読のスコープで始める。想定外の例外はログに残し、プロセスを落とさない（[what] はログに出す名前）。 */
+    private fun launchSubscriptionWork(what: String, block: suspend () -> Unit): Job =
+        subscriptionScope.launch {
+            try {
+                block()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                log.w { "fcm $what failed (${failureForLog(error)})" }
+            }
+        }
+
+    /** [job] の終わりを [RECEIVER_WAIT] だけ待つ。待ちきれなければログに残し、[job] は止めない。 */
+    private suspend fun awaitWithinReceiverWait(what: String, job: Job) {
+        if (withTimeoutOrNull(RECEIVER_WAIT) { job.join() } == null) {
+            log.i { "fcm $what still running after $RECEIVER_WAIT" }
+        }
+    }
+}
+
+/**
+ * Firebase の SDK による [FcmOperations]。[launchWork] は、時間内に終わらなかった操作があとで失敗したときの始末を、
+ * 名前（ログに出す）を付けて始める。
+ */
+private class FirebaseFcmOperations(
+    private val context: Context,
+    private val log: Logger,
+    private val launchWork: (what: String, block: suspend () -> Unit) -> Unit,
+) : FcmOperations {
+
+    override fun isAvailable(): Boolean = isGooglePlayServicesPresent(context)
+
+    /** 切り替えは FCM が保存し、次の起動からも効く。既にそうなら書き込まない。 */
+    override fun setAutoInit(enabled: Boolean): Boolean =
+        try {
+            FirebaseMessaging.getInstance()
+                .takeIf { it.isAutoInitEnabled != enabled }
+                ?.let {
+                    it.isAutoInitEnabled = enabled
+                    log.i { "fcm auto init ${if (enabled) "enabled" else "disabled"}" }
+                }
+            true
+        } catch (error: Exception) {
+            log.w { "failed to switch fcm auto init (${failureForLog(error)})" }
+            false
+        }
+
+    override suspend fun subscribe(
+        topic: String,
+        timeout: Duration,
+        onLateFailure: suspend () -> Unit,
+    ): FcmTaskResult =
+        runFcmTask("subscribe topic=${topicForLog(topic)}", timeout, onLateFailure) {
+            FirebaseMessaging.getInstance().subscribeToTopic(topic)
+        }
+
+    override suspend fun unsubscribe(topic: String, timeout: Duration): FcmTaskResult =
+        runFcmTask("unsubscribe topic=${topicForLog(topic)}", timeout) {
+            FirebaseMessaging.getInstance().unsubscribeFromTopic(topic)
+        }
+
+    // インストール ID による登録（firebase_messaging_installation_id_enabled）を有効にしない構成では、トークンを消す
+    // API はこれで、後継の unregister() は使えない（例外で終わる）。
+    @Suppress("DEPRECATION")
+    override suspend fun deleteToken(timeout: Duration): FcmTaskResult =
+        runFcmTask("delete token", timeout) { FirebaseMessaging.getInstance().deleteToken() }
+
+    override suspend fun deleteInstallation(timeout: Duration): FcmTaskResult =
+        runFcmTask("delete installation", timeout) { FirebaseInstallations.getInstance().delete() }
+
+    /**
+     * FCM の操作 [start] を始めて、[timeout] まで終わりを待つ。失敗・時間切れはログに残す（[what] はログに出す操作の
+     * 名前）。時間切れでも操作そのものは FCM の中で続くため、そのときだけ終わりを見届け（[watchLateOutcome]）、
+     * あとで失敗で終わったらログに残して [onLateFailure] を始める。
+     * 例外そのものは流さない。topic 名の検査の例外などは完全な topic を載せる（§11）。
+     */
+    private suspend fun runFcmTask(
+        what: String,
+        timeout: Duration,
+        onLateFailure: (suspend () -> Unit)? = null,
+        start: () -> Task<*>,
+    ): FcmTaskResult =
+        try {
+            val task = start()
+            if (withTimeoutOrNull(timeout) { task.awaitCompletion() } != null) {
+                FcmTaskResult.COMPLETED
+            } else {
+                log.w { "fcm $what still pending after $timeout" }
+                watchLateOutcome(what, task, onLateFailure)
+                FcmTaskResult.PENDING
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            log.w { "fcm $what failed (${failureForLog(error)})" }
+            FcmTaskResult.FAILED
+        }
+
+    /** 時間内に終わらなかった [task] の終わりを見届け、失敗で終わったらログに残して [onLateFailure] を始める。 */
+    private fun watchLateOutcome(what: String, task: Task<*>, onLateFailure: (suspend () -> Unit)?) {
+        task.addOnCompleteListener(Runnable::run) { done ->
+            if (done.isSuccessful) {
+                log.i { "fcm $what finished after the wait" }
+                return@addOnCompleteListener
+            }
+            val failure = done.exception?.let(::failureForLog) ?: if (done.isCanceled) "canceled" else "failed"
+            log.w { "fcm $what failed after the wait ($failure)" }
+            onLateFailure?.let { launchWork("late $what failure", it) }
+        }
+    }
+
+    /**
+     * [Task] が成功で終わるのを待つ。失敗・取り消しで終わったら例外を投げる。[Task] の取り消しは待つ側の取り消しでは
+     * ないため、[CancellationException] にはしない。待つ側が取り消されても [Task] 自体は止まらない。
+     * 完了の知らせは [Task] を終えたスレッドでそのまま受ける。
+     */
+    private suspend fun Task<*>.awaitCompletion(): Unit = suspendCancellableCoroutine { continuation ->
+        addOnCompleteListener(Runnable::run) { task ->
+            when {
+                task.isSuccessful -> continuation.resume(Unit)
+                else -> continuation.resumeWithException(
+                    task.exception ?: IllegalStateException("fcm task ${if (task.isCanceled) "canceled" else "failed"}"),
+                )
+            }
+        }
+    }
+}

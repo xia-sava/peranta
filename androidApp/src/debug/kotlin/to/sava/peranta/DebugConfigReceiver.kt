@@ -46,6 +46,8 @@ class DebugConfigReceiver : BroadcastReceiver() {
             ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
             ?: otpSenderPackages,
         filterRules = mergeRules(filterRules, intent),
+        // ディストリビュータを介さずに受信 topic を置く。DEBUG_POLL（§16）で取りに行く先になる。
+        unifiedPushEndpoint = intent.getStringExtra("endpoint") ?: unifiedPushEndpoint,
     )
 
     /**
@@ -77,6 +79,7 @@ class DebugConfigReceiver : BroadcastReceiver() {
         append(" keyId=").append(config.keyId ?: "-")
         append(" hasKey=").append(config.sharedKeyBase64 != null)
         append(" hasToken=").append(config.accessToken != null)
+        append(" hasEndpoint=").append(config.unifiedPushEndpoint != null)
         append(" sendEnabled=").append(config.sendEnabled)
         append(" smsEnabled=").append(config.smsDirectReceive)
         append(" filterMode=").append(config.filterMode.name)

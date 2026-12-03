@@ -18,10 +18,16 @@ import to.sava.peranta.config.toPipelineKey
 import to.sava.peranta.model.nowEpochMillis
 import to.sava.peranta.net.KtorNtfyClient
 import to.sava.peranta.net.NtfyEvent
+import to.sava.peranta.net.SELF_TEST_MARKER_PREFIX
 import to.sava.peranta.net.createNtfyHttpClient
 import to.sava.peranta.platform.ioDispatcher
 import to.sava.peranta.receive.FileSeenIdStore
 import to.sava.peranta.receive.LocalDismissCommandExecutor
+import to.sava.peranta.receive.PollCatchUp
+import to.sava.peranta.receive.PollCatchUpResult
+import to.sava.peranta.receive.PollCursor
+import to.sava.peranta.receive.PollTrigger
+import to.sava.peranta.receive.ReceiveOutcome
 import to.sava.peranta.receive.ReceivePipeline
 import to.sava.peranta.receive.RevisionRefresh
 import to.sava.peranta.receive.RoutingCommandExecutor
@@ -51,12 +57,14 @@ import kotlin.time.Duration.Companion.milliseconds
 private const val EVENT_TOPIC_LABEL = "unifiedpush"
 
 /**
- * Android 受信側のプロセス内シングルトン。UnifiedPush のコールバックから駆動される。
+ * Android 受信側のプロセス内シングルトン。UnifiedPush のコールバックと、FCM で起こされたときの取得
+ * （[catchUp]、§3.2「FCM 経由」）から駆動される。
  * 単一の [ReceivePipeline] を保持し、Envelope 文字列の復号 → 宛先検証 → 失効判定 → タイムライン反映を委ね、
  * 反映された通知は OS 通知として表示する（§3.2）。送信側とタイムライン（JSONL）を共有し、
  * 受信・送信・エラーを同一履歴に載せる（§10.1）。
  * StateFlow [items] を UI が購読することで、受信のたびにタイムラインが即時更新される。
  * パイプラインを共有することで seenIds も共有され、並行して届く同一 id メッセージの重複追記を防ぐ。
+ * 2 つの経路から同じメッセージが届いても、後から届いた方は重複として捨てられる（§3.4）。
  */
 object PerantaReceive {
 
@@ -67,9 +75,26 @@ object PerantaReceive {
     private val commandScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val httpClient by lazy { createNtfyHttpClient() }
 
+    /**
+     * 受信を閉じたか（[close]）。閉じたあとは受信処理も取得もパイプラインの組み立ても行わない。
+     * 書き換えは [mutex] の中で行い、読むのはどこからでもよい。
+     */
+    @Volatile
+    private var closed = false
+
     /** 送ったコマンドへの応答待ち（§3.4）。コマンドの送信と応答の受信をまたぐため、プロセス内で 1 つを共有する。 */
     @Volatile
     private var ackTracker: CommandAckTracker? = null
+
+    /**
+     * FCM で起こされたときの取得（§3.2「FCM 経由」）。取得とカーソルの操作を直列化する排他を共有するため、
+     * プロセス内で 1 つを使う。
+     */
+    @Volatile
+    private var pollCatchUp: PollCatchUp? = null
+
+    /** 受信を閉じたか（[close]）。 */
+    internal val isClosed: Boolean get() = closed
 
     /** 受信・送信・エラーを載せた現在のタイムライン。UI はこれを購読する。 */
     val items: StateFlow<List<TimelineItem>> get() = PerantaSend.timelineFeed.items
@@ -85,8 +110,25 @@ object PerantaReceive {
             log.w { "receive not configured; skipping prime" }
             return
         }
-        mutex.withLock { pipelineLocked(appContext, config) }
+        mutex.withLock { pipelineLocked(appContext, config) } ?: run {
+            log.i { "receive closed; skipping prime" }
+            return
+        }
         announcePresence(appContext)
+    }
+
+    /**
+     * 受信を閉じる（§11「すべての情報の消去」）。受信処理の排他の中でパイプラインを捨てて閉じた印を立て、以後この
+     * プロセスでは受信処理（[handleEnvelope]・[catchUp]）もパイプラインの組み立ても行わない。進行中の受信処理は
+     * 終わるのを待つ。消したあとに履歴・重複排除キー・カーソルが書き戻らないよう、消去の前に呼ぶ。
+     * 閉じたプロセスは開き直さない（消去のあとはアプリを終了する）。
+     */
+    suspend fun close() {
+        mutex.withLock {
+            closed = true
+            pipeline = null
+            pipelineConfigKey = null
+        }
     }
 
     /**
@@ -125,6 +167,7 @@ object PerantaReceive {
      * UnifiedPush で受け取った 1 メッセージ（暗号文 Envelope 文字列）を処理する。
      * 復号 → 宛先検証 → 失効判定 → タイムライン反映を受信中核に委ね、
      * 反映されたアイテムを OS 通知として表示する（§3.2）。設定不足なら復号できないため何もしない。
+     * 受信を閉じたあと（[close]）も何もしない。
      */
     suspend fun handleEnvelope(context: Context, rawMessage: String) {
         val appContext = context.applicationContext
@@ -134,23 +177,87 @@ object PerantaReceive {
             return
         }
         mutex.withLock {
-            pipelineLocked(appContext, config).handleEvent(eventFor(rawMessage))
+            val held = pipelineLocked(appContext, config) ?: run {
+                log.i { "receive closed; dropping incoming message" }
+                return
+            }
+            held.handleEvent(eventFor(rawMessage))
         }
+    }
+
+    /**
+     * FCM で起こされたときに受信 topic を ntfy へ取りに行き、受け取ったメッセージを受信処理へ渡す
+     * （§3.2「FCM 経由」、[PollCatchUp.catchUp]）。受信を閉じたあと（[close]）と、取りに行ける設定
+     * （[pollReceiveTopicOf]）が揃っていないときは取りに行かず、[PollCatchUpResult.NotConfigured] を返す
+     * （[pollReceiveGate]）。
+     *
+     * 取りに行く前に受信パイプラインを用意し（[preparePipelineForPoll]）、組めなければ例外を投げる。組めないまま
+     * 取りに行くと、受信処理へ渡せなかったメッセージの先へカーソルが進むため。例外のときカーソルは動かず、呼び出し側が
+     * やり直す。用意が済んだら受信処理の排他（[mutex]）を放してから取りに行き、受け取ったメッセージを渡すときに
+     * また取る。その排他を握ったまま呼ばない。
+     */
+    suspend fun catchUp(context: Context, trigger: PollTrigger): PollCatchUpResult {
+        val appContext = context.applicationContext
+        when (pollReceiveGate(closed, androidConfigRepository(appContext).load())) {
+            PollReceiveGate.Closed -> {
+                log.i { "receive closed; skipping poll" }
+                return PollCatchUpResult.NotConfigured
+            }
+
+            PollReceiveGate.NotConfigured -> {
+                log.i { "poll receive not configured; skipping poll" }
+                return PollCatchUpResult.NotConfigured
+            }
+
+            is PollReceiveGate.Open -> Unit
+        }
+        preparePipelineForPoll(appContext)
+        return pollCatchUp(appContext).catchUp(trigger)
+    }
+
+    /**
+     * 取りに行く前に、受信パイプラインを保持していなければ組んで履歴を読み込む。受信設定が足りない・受信を閉じた・
+     * 組む途中で失敗したときは例外を投げる。受信処理と同じ排他（[mutex]）の中で行い、終えたら放す。
+     */
+    private suspend fun preparePipelineForPoll(appContext: Context) {
+        mutex.withLock { pollDeliveryPipelineLocked(appContext) }
+    }
+
+    /**
+     * FCM の購読を始めた時点としてカーソルを置く（[PollCatchUp.initializeCursor]）。今の受信 topic のカーソルが既に
+     * あれば残す。受信を閉じたあとは、受信 topic が無いもの（[pollReceiveTopicUnlessClosed]）として何もせず null を返す。
+     */
+    internal suspend fun initializePollCursor(context: Context): PollCursor? =
+        pollCatchUp(context.applicationContext).initializeCursor()
+
+    /**
+     * カーソルを消す（FCM の購読をやめたとき、すべての情報の消去。[PollCatchUp.clearCursor]）。受信を閉じたあとも
+     * 消す。消せなかったときは例外をそのまま投げる。
+     */
+    internal suspend fun clearPollCursor(context: Context) {
+        pollCatchUp(context.applicationContext).clearCursor()
     }
 
     /**
      * 登録などタイムライン処理の外で生じたエラーをタイムラインへ反映する（§10.1）。通知では知らせない。
      * 画面回転などで同じエラーが連続して積まれないよう、抑止は受信中核と同じ窓
      * （[to.sava.peranta.timeline.TimelineFeed.appendError]）に委ねる。
+     * 受信を閉じたあと（[close]）は、消した履歴へ書き戻さないよう何もしない。
      */
     suspend fun reportError(context: Context, message: String) {
+        if (closed) return
         PerantaSend.timelineFeed.appendError(ErrorKind.OTHER, message, nowEpochMillis())
     }
 
+    /**
+     * 保持中の受信パイプラインを返し、無ければ [config] で組んで履歴を読み込む。[mutex] の中で呼ぶ。
+     * 受信を閉じたあと（[close]）は組まずに null を返す。
+     */
     private suspend fun pipelineLocked(
         appContext: Context,
         config: PerantaConfig,
-    ): ReceivePipeline {
+    ): ReceivePipeline? {
+        if (closed) return null
         pipeline?.let { return it }
         val presenter = AndroidNotificationPresenter(appContext)
         // 通知操作は実行時点の NLS 接続で選び、設定更新（mute/unmute）は接続に依らず常に反映する（§3.4/§7）。
@@ -176,6 +283,10 @@ object PerantaReceive {
             persistSensitiveHistory = config.persistSensitiveHistory,
             onItemAppended = { item -> onAppended(appContext, presenter, item) },
             onItemUpdated = { previous, updated -> onUpdated(appContext, presenter, previous, updated) },
+            // 受信テストのマーカー（§10.5）は、どの経路から渡っても復号の前に捨てる。到達として数えるのは
+            // UnifiedPush の受け口（ここへ渡す前に横取りする）だけで、ここでは数えない。受信テストは ntfy アプリ経由の
+            // 配送を確かめるもので、FCM 経由で取りに行ったマーカーで合格にしないため。
+            interceptRawMessage = { rawMessage -> rawMessage.startsWith(SELF_TEST_MARKER_PREFIX) },
             commandAcknowledger = publishingCommandAcknowledger(cipher, KtorNtfyClient(config, httpClient)),
             onCommandAck = { ack -> ackTracker(appContext).onAck(ack) },
             // プロセスがよく止められるため、重複排除キーを再起動をまたいで覚えておく（§3.4）。
@@ -201,7 +312,7 @@ object PerantaReceive {
      * 表示中のミラー通知だけを、音を鳴らさずに出し直す（[AndroidNotificationPresenter.refresh]）。
      * 通知で知らせない設定のときは何もしない。
      *
-     * 表示内容が変わったときは、この呼び出しの中で出し直す。UnifiedPush に起こされた受信枠（§3.2）の中で
+     * 表示内容が変わったときは、この呼び出しの中で出し直す。UnifiedPush・FCM に起こされた受信枠（§3.2）の中で
      * 済ませるためで、載せ済みの画像・送信者アイコンは取得済みのものだけを通信せずに引き継ぐ。
      * この出し直しに失敗しても、後から届いた画像の取得は続ける。
      * 後から届いた画像と送信者アイコンは裏で取得する（[refreshWithFetchedImages]）。
@@ -424,8 +535,43 @@ object PerantaReceive {
         }
 
     /**
+     * プロセス内で共有する取得（[pollCatchUp]）を返す。初回に作る（§3.2「FCM 経由」）。
+     * 取得のたびに最新の設定（ホスト・トークン）で ntfy クライアントを組み、受信 topic も設定から引き直す
+     * （[pollReceiveGate]。受信を閉じたあとは null）。カーソルは [SharedPreferencesPollCursorStore] に置く。
+     */
+    private fun pollCatchUp(appContext: Context): PollCatchUp =
+        pollCatchUp ?: synchronized(this) {
+            pollCatchUp ?: PollCatchUp(
+                fetchHistory = { topic, since ->
+                    KtorNtfyClient(androidConfigRepository(appContext).load(), httpClient).fetchHistory(topic, since)
+                },
+                cursorStore = SharedPreferencesPollCursorStore(appContext),
+                receiveTopic = { pollReceiveTopicUnlessClosed(closed, androidConfigRepository(appContext).load()) },
+                handleEvent = { event -> handlePolledEvent(appContext, event) },
+            ).also { pollCatchUp = it }
+        }
+
+    /**
+     * 取りに行って受け取ったイベント 1 件を受信処理へ渡す（[PollCatchUp] の handleEvent）。受信処理の排他の中で行う。
+     * 受信を閉じたあと・受信設定が足りずパイプラインを組めないときは、渡し終えた扱いにしないよう例外を投げる。
+     */
+    private suspend fun handlePolledEvent(appContext: Context, event: NtfyEvent): ReceiveOutcome =
+        mutex.withLock { pollDeliveryPipelineLocked(appContext).handleEvent(event) }
+
+    /**
+     * 取りに行ったメッセージを渡す受信パイプラインを返し、無ければ組む。[mutex] の中で呼ぶ。渡せない
+     * （[pollDeliveryBlocker]）ときは、渡し終えた扱いにしないよう例外を投げる。
+     */
+    private suspend fun pollDeliveryPipelineLocked(appContext: Context): ReceivePipeline {
+        val config = androidConfigRepository(appContext).load()
+        pollDeliveryBlocker(closed, config)?.let { reason -> throw IllegalStateException(reason) }
+        return checkNotNull(pipelineLocked(appContext, config)) { "receive closed" }
+    }
+
+    /**
      * 送ったコマンドへの応答が無い・失敗したこと（§3.4）を、受信エラーと同じ経路（タイムライン＋OS 通知）で知らせる。
      * 受信設定が揃っていない端末では受信パイプラインを組めないため、タイムラインへの記録だけにする。
+     * 受信を閉じたあと（[close]）は何もしない。
      */
     private suspend fun reportCommandProblem(appContext: Context, kind: ErrorKind, message: String) {
         val config = androidConfigRepository(appContext).load()
@@ -433,7 +579,7 @@ object PerantaReceive {
             reportError(appContext, message)
             return
         }
-        mutex.withLock { pipelineLocked(appContext, config).reportError(kind, message) }
+        mutex.withLock { pipelineLocked(appContext, config)?.reportError(kind, message) }
     }
 
     /** UnifiedPush メッセージ処理をエラーで落とさないためのラッパ。例外はログに残す。 */

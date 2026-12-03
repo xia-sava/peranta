@@ -6,6 +6,8 @@ plugins {
     alias(libs.plugins.androidApplication)
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.composeCompiler)
+    // google-services.json（Firebase の識別子。秘密ではない）からリソースを組む。FCM で起こされるのに要る（§3.2）。
+    alias(libs.plugins.googleServices)
 }
 
 kotlin {
