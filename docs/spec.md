@@ -983,6 +983,9 @@ peranta-blob-{random}          # 画像/ファイル転送の暗号化 blob 置�
 ```
 
 - 送信は宛先端末のエンドポイント topic へ個別に POST する。`to: "*"` はロスター全端末への fan-out。
+- エンドポイント topic はエンドポイント URL の末尾パスセグメントで、クエリとフラグメントは落とす。ntfy アプリが
+  払い出すエンドポイントは `?up=1` 付きで、これを付けて publish すると ntfy は UnifiedPush の配送として扱い、
+  FCM へ流さない。
 - `{random}` は推測困難な長いランダム文字列。
 - 認証はトークン + `auth-default-access: deny-all`（§9）。トピック名の秘匿だけに頼らない。
 - 配送 topic も control topic も、メッセージは `cache-duration`（§9）のあいだサーバに残る。control topic は

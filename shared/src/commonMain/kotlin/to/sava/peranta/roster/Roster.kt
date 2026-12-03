@@ -37,8 +37,13 @@ fun buildRoster(presences: List<PresencePayload>): List<RosterEntry> =
         }
         .sortedBy { it.deviceId }
 
-/** エンドポイント URL から publish 先の topic 名（末尾パスセグメント）を取り出す。 */
-fun topicOf(endpoint: String): String = endpoint.trimEnd('/').substringAfterLast('/')
+/**
+ * エンドポイント URL から publish 先の topic 名（末尾パスセグメント）を取り出す。クエリとフラグメントは落とす（§8）。
+ * ntfy アプリが払い出すエンドポイントは `?up=1` 付きで、これを付けた publish は ntfy に UnifiedPush の配送として
+ * 扱われ、FCM へ流れない。
+ */
+fun topicOf(endpoint: String): String =
+    endpoint.substringBefore('#').substringBefore('?').trimEnd('/').substringAfterLast('/')
 
 /**
  * 特定 deviceId 1 件の配送先 topic を引く（§3.4 の一点指定コマンド用）。

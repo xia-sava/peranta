@@ -63,6 +63,14 @@ class RosterTest {
         assertEquals("t", topicOf("https://h/t/"))
     }
 
+    /** ntfy アプリが払い出す `?up=1` 付きのエンドポイントからは、クエリとフラグメントを落とした topic を取り出す。 */
+    @Test
+    fun topicOfDropsQueryAndFragment() {
+        assertEquals("upAbc123def456", topicOf("https://peranta.example.com/upAbc123def456?up=1"))
+        assertEquals("t", topicOf("https://h/t/?up=1"))
+        assertEquals("t", topicOf("https://h/t#frag"))
+    }
+
     /** fan-out は自分を除いた全端末のエンドポイント topic を返す。 */
     @Test
     fun resolveExcludesSelfAndMapsToTopics() {
