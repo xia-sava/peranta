@@ -20,6 +20,7 @@ import to.sava.peranta.net.KtorNtfyClient
 import to.sava.peranta.net.NtfyEvent
 import to.sava.peranta.net.createNtfyHttpClient
 import to.sava.peranta.platform.ioDispatcher
+import to.sava.peranta.receive.FileSeenIdStore
 import to.sava.peranta.receive.LocalDismissCommandExecutor
 import to.sava.peranta.receive.ReceivePipeline
 import to.sava.peranta.receive.RevisionRefresh
@@ -29,6 +30,7 @@ import to.sava.peranta.receive.isRevisionImagesCurrent
 import to.sava.peranta.receive.notificationDisplayFor
 import to.sava.peranta.receive.publishingCommandAcknowledger
 import to.sava.peranta.receive.revisionRefreshFor
+import to.sava.peranta.receive.seenIdFileIn
 import to.sava.peranta.roster.RosterFetchResult
 import to.sava.peranta.roster.RosterStore
 import to.sava.peranta.send.CommandAckTracker
@@ -175,6 +177,8 @@ object PerantaReceive {
             onItemUpdated = { previous, updated -> onUpdated(appContext, presenter, previous, updated) },
             commandAcknowledger = publishingCommandAcknowledger(cipher, KtorNtfyClient(config, httpClient)),
             onCommandAck = { ack -> ackTracker(appContext).onAck(ack) },
+            // プロセスがよく止められるため、重複排除キーを再起動をまたいで覚えておく（§3.4）。
+            seenIdStore = FileSeenIdStore(seenIdFileIn(appContext.filesDir)),
         )
         created.loadHistory()
         pipeline = created

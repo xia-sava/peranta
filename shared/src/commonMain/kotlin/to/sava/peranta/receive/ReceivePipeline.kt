@@ -59,8 +59,12 @@ private const val COMMAND_FAILED_MESSAGE = "コマンドの実行に失敗しま
 /** ntfy の topic 名の規則。コマンドへの応答の送り先（§3.4）がこれに合うかを確かめる。 */
 private val NTFY_TOPIC_NAME = Regex("^[-_A-Za-z0-9]{1,64}$")
 
-/** 重複排除で記憶する payload.id の上限。剪定上限と揃える。 */
-private const val DEDUPE_CAPACITY = 1000
+/**
+ * 重複排除で記憶する payload.id の上限。剪定上限と揃える。
+ * 再起動をまたいで覚えておく実装（[SeenIdStore]）の件数の上限もこれに揃える。
+ * 読み込んだキーはこの上限の在メモリの集合へ入るため、これを超えて覚えておいても使われない。
+ */
+internal const val DEDUPE_CAPACITY = 1000
 
 /**
  * Envelope デコード → 復号 → 宛先/失効検証 → タイムライン反映までの受信中核。
@@ -86,6 +90,10 @@ private const val DEDUPE_CAPACITY = 1000
  * 復号を通った payload は、表示・永続化の前に [normalizeReceivedPayload] でワイヤ形式の約束へ
  * 収め直す（§4）。上限超過は拒否ではなく切り詰めで受け入れるため、この上限を知らない旧バージョンの
  * 送信端末の通知も消えない。
+ *
+ * 重複排除キーは [seenIdStore] へも記録し、[loadHistory] で読み戻すことで、プロセスの再起動を
+ * またいで重複を捨てる（§3.4）。既定の [NonPersistentSeenIdStore] では何も永続せず、重複排除は
+ * プロセス内のメモリだけで効く。
  */
 class ReceivePipeline(
     private val ntfy: NtfyClient?,
@@ -109,6 +117,8 @@ class ReceivePipeline(
     private val commandAcknowledger: CommandAcknowledger? = null,
     /** 自端末が送ったコマンドへの応答（§3.4）を受け取ったときに呼ぶ。 */
     private val onCommandAck: suspend (CommandAckPayload) -> Unit = {},
+    /** 重複排除キーをプロセスの再起動をまたいで覚えておく先（§3.4）。 */
+    private val seenIdStore: SeenIdStore = NonPersistentSeenIdStore,
 ) {
 
     /** 現在のタイムライン。UI はこれを購読する。 */
@@ -125,8 +135,13 @@ class ReceivePipeline(
     private val rewriteMutex = Mutex()
 
     /**
-     * 保存済み履歴を読み込み、タイムラインと重複排除の初期状態を作る。購読は行わない。
+     * 保存済み履歴と、[seenIdStore] に記録した失効前の重複排除キーを読み込み、タイムラインと重複排除の
+     * 初期状態を作る。購読は行わない。
      * UnifiedPush 駆動時はメッセージ処理の前にこれを呼び、履歴に対する重複排除を効かせる。
+     *
+     * 記録から読んだキーは履歴より後に、既知でも末尾へ置き直して入れる。サーバから再び届きうるのは
+     * 失効前のこれらのキーで、上限（[DEDUPE_CAPACITY]）を超えて淘汰されるときに古い履歴より先に
+     * 落ちないようにするため。
      */
     suspend fun loadHistory() {
         val history = feed.load(now())
@@ -135,8 +150,27 @@ class ReceivePipeline(
             // 改版済みで保存された通知は、その改版のキーも既知にして再適用を防ぐ（§4.3.1）。
             (item as? ReceivedNotification)?.let { rememberId(dedupeKeyOf(it.payload)) }
         }
-        log.i { "receive pipeline primed: history=${history.size}" }
+        val persisted = loadPersistedSeenIds()
+        persisted.forEach { key ->
+            seenIds.remove(key)
+            rememberId(key)
+        }
+        log.i { "receive pipeline primed: history=${history.size} seenIds=${persisted.size}" }
     }
+
+    /**
+     * [seenIdStore] から失効前の重複排除キーを読む。読めなかったときはログに残して空とし、
+     * 履歴による重複排除だけで受信を続ける。
+     */
+    private suspend fun loadPersistedSeenIds(): List<String> =
+        try {
+            seenIdStore.loadUnexpired(now())
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            log.w { "failed to load seen ids (${failureForLog(error)})" }
+            emptyList()
+        }
 
     /** 保存済み履歴を読み込み、[topic] の購読を開始する。呼び出しはキャンセルまで戻らない。 */
     suspend fun start(topic: String) {
@@ -195,13 +229,17 @@ class ReceivePipeline(
 
         val payload = normalizeReceivedPayload(decrypted)
 
+        // コマンド以外は、処理を終えてから重複排除キーを記録する（§3.4）。処理の途中で止まったものは、
+        // 再び届いたときに処理し直せる。
         when (payload) {
             is NotificationPayload, is SmsPayload -> {
-                if (!rememberId(dedupeKeyOf(payload))) {
+                val key = dedupeKeyOf(payload)
+                if (!rememberId(key)) {
                     log.d { "dropping duplicate payload id=${payload.id}" }
                     return
                 }
                 appendReceived(payload)
+                persistSeenId(key)
             }
 
             is FilePayload -> {
@@ -210,6 +248,7 @@ class ReceivePipeline(
                     return
                 }
                 appendReceivedFile(payload)
+                persistSeenId(payload.id)
             }
 
             is MessagePayload -> {
@@ -218,6 +257,7 @@ class ReceivePipeline(
                     return
                 }
                 appendReceivedMessage(payload)
+                persistSeenId(payload.id)
             }
 
             is CommandPayload -> executeCommand(payload)
@@ -228,6 +268,7 @@ class ReceivePipeline(
                     return
                 }
                 onCommandAck(payload)
+                persistSeenId(payload.id)
             }
 
             else -> log.d { "ignoring payload id=${payload.id} type=${payload::class.simpleName} (not displayed)" }
@@ -237,6 +278,8 @@ class ReceivePipeline(
     /**
      * 自分宛で未失効の command を実行する（§3.4）。[commandExecutor] が無ければ何もしない。
      * 同一 id の再送で操作を二重発火しないよう、実行前に重複排除する。
+     * 重複排除キーも実行の前に [seenIdStore] へ記録する。実行の途中でプロセスが止まったコマンドは、
+     * 再起動のあとに再び届いても実行しない（返信の二重送信などを避けるため）。
      * 実行失敗（[CommandExecutionException]）と、自端末が転送していない通知への操作の拒否
      * （[CommandUnauthorizedException]）は、それぞれ別種のエラーとしてタイムラインへ記録する。
      * 対象通知が既に存在しなかった失敗（[CommandTargetMissingException]）は記録しない。
@@ -252,6 +295,7 @@ class ReceivePipeline(
             log.d { "dropping duplicate command id=${payload.id}" }
             return
         }
+        persistSeenId(payload.id)
         val failure: CommandFailure? = try {
             dispatchCommand(executor, payload)
             log.i { "command executed id=${payload.id} command=${payload.command}" }
@@ -454,6 +498,21 @@ class ReceivePipeline(
             seenIds.remove(oldest)
         }
         return true
+    }
+
+    /**
+     * 重複排除キー [key] を、今から [SEEN_ID_RETENTION_MILLIS] のあいだ [seenIdStore] へ記録する（§3.4）。
+     * 記録できなかったときはログに残して処理を続ける。プロセス内の重複排除（[seenIds]）は効いたままで、
+     * 再起動をまたぐ重複排除だけがこのキーについて効かなくなる。
+     */
+    private suspend fun persistSeenId(key: String) {
+        try {
+            seenIdStore.record(key, now() + SEEN_ID_RETENTION_MILLIS)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            log.e { "failed to persist seen id=$key (${failureForLog(error)})" }
+        }
     }
 
     /**

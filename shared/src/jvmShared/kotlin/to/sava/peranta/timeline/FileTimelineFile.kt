@@ -1,10 +1,9 @@
 package to.sava.peranta.timeline
 
 import co.touchlab.kermit.Logger
+import to.sava.peranta.platform.replaceLinesAtomically
 import java.io.File
-import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -75,20 +74,7 @@ class FileTimelineFile(private val file: File) : TimelineFile {
         val dir = target.parent
         Files.createDirectories(dir)
         deleteTimelineTempFiles(dir.toFile()).forEach { log.w { "failed to delete a leftover temp file ${it.name}" } }
-
-        val content = lines.joinToString(separator = "") { "$it\n" }
-        val tmp = Files.createTempFile(dir, TIMELINE_TEMP_PREFIX, TIMELINE_TEMP_SUFFIX)
-        try {
-            Files.write(tmp, content.encodeToByteArray())
-            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } catch (error: Throwable) {
-            try {
-                Files.deleteIfExists(tmp)
-            } catch (cleanup: IOException) {
-                error.addSuppressed(cleanup)
-            }
-            throw error
-        }
+        replaceLinesAtomically(target, lines, TIMELINE_TEMP_PREFIX, TIMELINE_TEMP_SUFFIX)
     }
 
     private companion object {

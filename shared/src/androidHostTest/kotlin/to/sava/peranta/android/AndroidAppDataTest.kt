@@ -9,7 +9,8 @@ import kotlin.test.assertTrue
 
 /**
  * 「すべての情報の消去」（§11）で Android のキャッシュ領域と `filesDir` から何が消え、何が残るかを表明する。
- * 実際の `cacheDir` と `filesDir` は触らず、一時ディレクトリを [eraseCachedAppData]・[eraseTimelineFiles] へ渡して確かめる。
+ * 実際の `cacheDir` と `filesDir` は触らず、一時ディレクトリを [eraseCachedAppData]・[eraseTimelineFiles]・
+ * [eraseSeenIdFiles] へ渡して確かめる。
  */
 class AndroidAppDataTest {
 
@@ -60,6 +61,28 @@ class AndroidAppDataTest {
     @Test
     fun eraseTimelineFilesOnMissingDirectoryDoesNotThrow() {
         eraseTimelineFiles(File(cacheDir, "no-such-dir"))
+    }
+
+    /**
+     * `filesDir` の重複排除キーの記録（§3.4）の本体と、書き直し中の一時ファイルは消え、
+     * タイムラインの履歴を含むそれ以外のファイルは残る。
+     */
+    @Test
+    fun erasesSeenIdFilesAndKeepsTheRest() {
+        val filesDir = File(cacheDir, "files")
+        val erased = listOf(file("files/seen-ids.jsonl"), file("files/seen-ids8123.tmp"))
+        val kept = listOf(file("files/timeline.jsonl"), file("files/other.tmp"), file("files/sub/seen-ids9.tmp"))
+
+        eraseSeenIdFiles(filesDir)
+
+        erased.forEach { assertFalse(it.exists(), "残っている: ${it.relativeTo(filesDir)}") }
+        kept.forEach { assertTrue(it.exists(), "消えている: ${it.relativeTo(filesDir)}") }
+    }
+
+    /** 重複排除キーの記録が無い（ディレクトリも無い）ときも、例外を投げずに終わる。 */
+    @Test
+    fun eraseSeenIdFilesOnMissingDirectoryDoesNotThrow() {
+        eraseSeenIdFiles(File(cacheDir, "no-such-dir"))
     }
 
     /** 更新の配布物と、Peranta が作ったのでないものには触れない（消しすぎない）。 */

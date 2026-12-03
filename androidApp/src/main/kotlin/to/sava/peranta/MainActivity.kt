@@ -59,6 +59,7 @@ import to.sava.peranta.android.PerantaUnifiedPush
 import to.sava.peranta.android.acceptedSharedStreams
 import to.sava.peranta.android.androidConfigRepository
 import to.sava.peranta.android.eraseCachedAppData
+import to.sava.peranta.android.eraseSeenIdFiles
 import to.sava.peranta.android.eraseSendRetryQueue
 import to.sava.peranta.android.eraseTimelineFiles
 import to.sava.peranta.android.normalizeScrollItemId
@@ -836,6 +837,7 @@ class MainActivity : ComponentActivity() {
             eraseSendRetryQueue(this@MainActivity)
             androidConfigRepository().clear()
             eraseTimelineFiles(filesDir)
+            eraseSeenIdFiles(filesDir)
             eraseCachedAppData(cacheDir)
             finishAffinity()
             exitProcess(0)

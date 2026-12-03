@@ -5,6 +5,7 @@ import androidx.work.WorkManager
 import androidx.work.await
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
+import to.sava.peranta.receive.deleteSeenIdFiles
 import to.sava.peranta.timeline.deleteTimelineFiles
 import java.io.File
 
@@ -36,6 +37,18 @@ fun eraseCachedAppData(cacheDir: File) {
  */
 fun eraseTimelineFiles(filesDir: File) {
     deleteTimelineFiles(filesDir)
+        .forEach { Logger.withTag("Reset").w { "failed to erase ${it.name}" } }
+}
+
+/**
+ * 「すべての情報の消去」（§11）で [filesDir] の重複排除キーの記録（§3.4）を消す。記録の本体と、
+ * 書き直しの途中で止められて残った一時ファイルが対象で、一時ファイルを経ずに直接消す。
+ *
+ * 消せなかったものはログへ残して続け、例外は投げない。後続の消去を止めないため。
+ * [filesDir] 内のそれ以外のファイルには触れない。
+ */
+fun eraseSeenIdFiles(filesDir: File) {
+    deleteSeenIdFiles(filesDir)
         .forEach { Logger.withTag("Reset").w { "failed to erase ${it.name}" } }
 }
 
