@@ -69,6 +69,7 @@ class RosterTest {
         assertEquals("upAbc123def456", topicOf("https://peranta.example.com/upAbc123def456?up=1"))
         assertEquals("t", topicOf("https://h/t/?up=1"))
         assertEquals("t", topicOf("https://h/t#frag"))
+        assertEquals("t", topicOf("https://h/t?up=1#frag"))
     }
 
     /** fan-out は自分を除いた全端末のエンドポイント topic を返す。 */

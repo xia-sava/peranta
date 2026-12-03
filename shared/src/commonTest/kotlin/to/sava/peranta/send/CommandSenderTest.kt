@@ -224,6 +224,24 @@ class CommandSenderTest {
         assertEquals("phone", command.ackBy)
     }
 
+    /**
+     * 自端末のエンドポイントが ntfy アプリの払い出した `?up=1` 付きの URL でも、応答の送り先と宛先の publish 先は
+     * クエリを落とした topic 名になる（§8）。
+     */
+    @Test
+    fun ackTopicAndTargetDropUnifiedPushQuery() = runTest {
+        val ntfy = RecordingControlNtfy(
+            history = listOf(
+                event(presence(self, "https://h/upSelfTopic0001?up=1")),
+                event(ackCapablePresence("phone", "https://h/upPhoneTopic001?up=1")),
+            ),
+        )
+        sender(ntfy, ackTracker = recordingTracker(mutableListOf())).invokeAction("phone", "0|k", 0)
+        val published = ntfy.published.single()
+        assertEquals("upPhoneTopic001", published.topic)
+        assertEquals("upSelfTopic0001", openCommand(published.body).ackTopic)
+    }
+
     /** 応答に対応していない版の宛先には応答を求めず、応答が来なくても知らせない。 */
     @Test
     fun invokeActionDoesNotRequestAckFromLegacyTarget() = runTest {

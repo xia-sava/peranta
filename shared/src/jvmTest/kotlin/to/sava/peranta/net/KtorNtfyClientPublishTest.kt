@@ -71,7 +71,10 @@ class KtorNtfyClientPublishTest {
         assertEquals("no", captured.single().headers["Cache"])
     }
 
-    /** publish は cache の指定に依らず優先度 4 を付け、ntfy に FCM へ high で知らせさせる。 */
+    /**
+     * publish は cache の指定に依らず優先度 4 を付け、ntfy に FCM へ high で知らせさせる。ヘッダは HTTP の
+     * `Priority`（RFC 9218）と取り違えられない `X-Priority` を使う。
+     */
     @Test
     fun publishSendsPriorityFour() = runTest {
         val captured = mutableListOf<HttpRequestData>()
@@ -82,7 +85,8 @@ class KtorNtfyClientPublishTest {
         client.publish("t", "b")
         client.publish("t", "b", cache = false)
 
-        assertEquals(listOf("4", "4"), captured.map { it.headers["Priority"] })
+        assertEquals(listOf("4", "4"), captured.map { it.headers["X-Priority"] })
+        assertEquals(listOf(null, null), captured.map { it.headers["Priority"] })
     }
 
     /** TLS 有効・port 未指定なら https スキームで既定ポートの権威部（host のみ）になる。 */

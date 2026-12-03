@@ -40,6 +40,12 @@ private val MAX_BACKOFF: Duration = 60.seconds
 internal const val NTFY_PUBLISH_PRIORITY: String = "4"
 
 /**
+ * 優先度を渡すヘッダ。`Priority` は HTTP の優先度（RFC 9218）と同名で、前段のプロキシが書き換えると ntfy は
+ * 値を無視する。ntfy は `X-Priority` を先に読む。
+ */
+private const val PRIORITY_HEADER: String = "X-Priority"
+
+/**
  * Ktor による [NtfyClient] 実装。
  * [httpClient] は WebSockets プラグインを導入済みのものを渡すこと。
  */
@@ -56,7 +62,7 @@ class KtorNtfyClient(
         val response: HttpResponse = httpClient.post(httpUrl(topic)) {
             config.accessToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
             if (!cache) header("Cache", "no")
-            header("Priority", NTFY_PUBLISH_PRIORITY)
+            header(PRIORITY_HEADER, NTFY_PUBLISH_PRIORITY)
             setBody(body)
         }
         if (!response.status.isSuccess()) {
