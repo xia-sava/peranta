@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
@@ -27,6 +28,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +78,8 @@ private val ALL_CLEAR_CONTENT: Color = Color(0xFF1B5E20)
  * [LocalClipboard] へフォールバックする。
  * [showHeader] が false のときは画面見出し行（タイトルと「戻る」）を出さない。外側のアプリバーが
  * 見出しと戻る導線を持つ埋め込み利用で使い、既定の true では従来どおり見出しつきの単独画面として振る舞う。
+ * [loadReports] は合否を持たない計測の表示（[HealthReport]）を返し、項目の下の別の区画に並べる。項目と同じ契機で
+ * 読み直す。null なら区画を出さない。
  * スクロールバーの描画はプラットフォーム依存のため [scrollbarContent] スロットで注入する。
  */
 @Composable
@@ -86,11 +90,14 @@ fun HealthCheckScreen(
     externalRefreshKey: Int = 0,
     onCopyText: ((text: String, sensitive: Boolean) -> Unit)? = null,
     showHeader: Boolean = true,
+    loadReports: (suspend () -> List<HealthReport>)? = null,
     scrollbarContent: @Composable BoxScope.(scrollState: ScrollState) -> Unit = {},
 ) {
     var manualRefresh by remember { mutableStateOf(0) }
     var followUpRechecks by remember { mutableStateOf(0) }
     var items by remember { mutableStateOf<List<HealthCheckItem>?>(null) }
+    var reports by remember { mutableStateOf<List<HealthReport>>(emptyList()) }
+    val currentLoadReports by rememberUpdatedState(loadReports)
     // 全項目が合格のときは点検し直しても画面が変わらず、押しても何も起きなかったように見えるため、
     // 手動の再チェックに限って結果を短く知らせる。
     val snackbarHostState = remember { SnackbarHostState() }
@@ -103,6 +110,11 @@ fun HealthCheckScreen(
             announceRecheck = false
             snackbarHostState.showSnackbar(recheckResultMessage(checked))
         }
+    }
+
+    // 計測の表示は読み込みに時間がかかりうるため、項目の表示と再チェックの知らせを待たせないよう別に読む。
+    LaunchedEffect(externalRefreshKey, manualRefresh) {
+        reports = currentLoadReports?.invoke().orEmpty()
     }
 
     // 「直す」の結果が非同期に反映される項目（UnifiedPush 登録など）を追いかけて数回だけ再チェックする。
@@ -151,6 +163,12 @@ fun HealthCheckScreen(
                                 onCopyText = onCopyText,
                             )
                         }
+                    }
+                }
+
+                reports.forEach { report ->
+                    key(report.id) {
+                        HealthReportBlock(report = report)
                     }
                 }
 
@@ -312,6 +330,42 @@ private fun HealthItemRow(
                 modifier = Modifier.testTag("$TAG_HEALTH_LINK_PREFIX${item.id}"),
             ) {
                 Text(text = link.label)
+            }
+        }
+    }
+}
+
+/**
+ * 合否を持たない計測の表示（[HealthReport]）。項目の行と見分けられるよう区切り線の下に置き、状態のマーカーを付けない。
+ */
+@Composable
+private fun HealthReportBlock(report: HealthReport) {
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("$TAG_HEALTH_REPORT_PREFIX${report.id}"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
+        Text(text = report.title, style = MaterialTheme.typography.titleSmall)
+        report.note?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        report.sections.forEach { section ->
+            Text(
+                text = section.heading,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            section.lines.forEach { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

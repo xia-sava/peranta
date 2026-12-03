@@ -6,6 +6,7 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.runBlocking
 import to.sava.peranta.model.nowEpochMillis
 import to.sava.peranta.platform.topicForLog
+import to.sava.peranta.receive.FcmPriority
 import to.sava.peranta.receive.PollTrigger
 
 /** ntfy が FCM で送るメッセージの data のうち、メッセージの種類を表すキー。 */
@@ -43,16 +44,19 @@ internal fun pollTriggerOf(data: Map<String, String>): PollTrigger? =
             )
         }
 
-/** FCM の優先度（[RemoteMessage.getPriority] などの値）をログに出す名前。 */
-internal fun fcmPriorityLabel(priority: Int): String = when (priority) {
-    RemoteMessage.PRIORITY_HIGH -> "high"
-    RemoteMessage.PRIORITY_NORMAL -> "normal"
-    else -> "unknown"
+/** FCM の優先度（[RemoteMessage.getPriority] などの値）の種別。high・normal 以外は [FcmPriority.UNKNOWN]。 */
+internal fun fcmPriorityOf(priority: Int): FcmPriority = when (priority) {
+    RemoteMessage.PRIORITY_HIGH -> FcmPriority.HIGH
+    RemoteMessage.PRIORITY_NORMAL -> FcmPriority.NORMAL
+    else -> FcmPriority.UNKNOWN
 }
+
+/** FCM の優先度（[RemoteMessage.getPriority] などの値）をログに出す名前。 */
+internal fun fcmPriorityLabel(priority: Int): String = fcmPriorityOf(priority).name.lowercase()
 
 /**
  * FCM のメッセージが届いたときの配送の情報（§3.2「FCM 経由」）。high で送ったメッセージが normal に引き下げられて
- * 届くこと（Doze 中に待たされる原因になる）を観測するために残す。
+ * 届くこと（Doze 中に待たされる原因になる）を観測するために、ログと受信経路の計測（[wakeRecordOf]）に残す。
  */
 data class FcmDelivery(
     /** 届いたときの優先度（[RemoteMessage.getPriority]）。 */

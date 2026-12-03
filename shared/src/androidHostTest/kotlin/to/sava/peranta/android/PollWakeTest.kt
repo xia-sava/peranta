@@ -1,5 +1,6 @@
 package to.sava.peranta.android
 
+import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -12,10 +13,14 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import to.sava.peranta.config.PerantaConfig
 import to.sava.peranta.receive.FakePollCursorStore
+import to.sava.peranta.receive.FcmPriority
+import to.sava.peranta.receive.FcmWakeRecord
 import to.sava.peranta.receive.PollCatchUp
 import to.sava.peranta.receive.PollCatchUpResult
 import to.sava.peranta.receive.PollCursor
 import to.sava.peranta.receive.PollTrigger
+import to.sava.peranta.receive.WakeResult
+import to.sava.peranta.receive.WakeSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -26,9 +31,11 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * FCM で起こされたときの待ちと予約（[PollWake]）と、取りに行く前後の判断（[pollReceiveTopicOf]・[pollReceiveGate]・
- * [pollReceiveTopicUnlessClosed]・[pollDeliveryBlocker]・[pollCatchUpNeedsRetry]・[staleTopicAfterCatchUp]）を
- * 検証する（§3.2「FCM 経由」・§11）。待ちは仮想時間で確かめる。
+ * FCM で起こされたときの待ちと予約と、起こされた 1 回の受信経路の計測の記録（[PollWake]・[wakeRecordOf]）と、
+ * 計測を記録するかの判断（[deliveryRecordingEnabled]）と、取りに行く前後の判断（[pollReceiveTopicOf]・
+ * [pollReceiveGate]・[pollReceiveTopicUnlessClosed]・[pollDeliveryBlocker]・[pollCatchUpNeedsRetry]・
+ * [staleTopicAfterCatchUp]）を検証する（§3.2「FCM 経由」・§11）。
+ * 待ちは仮想時間で確かめる。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PollWakeTest {
@@ -54,10 +61,25 @@ class PollWakeTest {
         events = emptyList(),
     )
 
-    /** 取得を [takes] だけかけて [result] で終える [PollWake] と、予約の回数・取得が終わったかを持つ。 */
-    private class Harness(scope: CoroutineScope, takes: Duration, result: PollCatchUpResult?, wait: Duration) {
+    /** high で送られて normal で届いた FCM の配送の情報。 */
+    private val fcmDelivery = FcmDelivery(
+        priority = RemoteMessage.PRIORITY_NORMAL,
+        originalPriority = RemoteMessage.PRIORITY_HIGH,
+        sentAtEpochMillis = 1_764_000_000_500L,
+        receivedAtEpochMillis = 1_764_000_002_000L,
+    )
+
+    /** 取得を [takes] だけかけて [result] で終える [PollWake] と、予約の回数・取得が終わったか・記録を持つ。 */
+    private class Harness(
+        scope: CoroutineScope,
+        takes: Duration,
+        result: PollCatchUpResult?,
+        wait: Duration,
+        now: () -> Long = { 0L },
+    ) {
         var scheduled = 0
         var catchUpFinished = false
+        val recorded = mutableListOf<FcmWakeRecord>()
         val wake = PollWake(
             scope = scope,
             catchUp = {
@@ -66,7 +88,9 @@ class PollWakeTest {
                 result
             },
             scheduleRetry = { scheduled++ },
+            recordWake = { recorded += it },
             wait = wait,
+            now = now,
         )
     }
 
@@ -132,6 +156,103 @@ class PollWakeTest {
 
         assertEquals(2, harness.scheduled)
         scope.cancel()
+    }
+
+    /** 待つ時間のうちに終わった取得は、終わった時点で 1 回だけ、結果とともに記録する。 */
+    @Test
+    fun recordsWakeWhenCatchUpFinishesWithinWait() = runTest {
+        val scope = processScope()
+        val harness = Harness(scope, takes = 1.seconds, result = fetched, wait = wait)
+
+        harness.wake.handle(PollTrigger(), delivery = fcmDelivery)
+
+        assertEquals(1, harness.recorded.size)
+        assertEquals(WakeResult.FETCHED, harness.recorded.single().result)
+        scope.cancel()
+    }
+
+    /** 待つ時間を過ぎた取得も、待ちを打ち切った時点ではなく、取得が終わった時点で結果とともに記録する。 */
+    @Test
+    fun recordsWakeAfterWaitTimesOut() = runTest {
+        val scope = processScope()
+        val harness = Harness(scope, takes = 20.seconds, result = PollCatchUpResult.FetchFailed, wait = wait)
+
+        harness.wake.handle(PollTrigger(), delivery = fcmDelivery)
+        assertTrue(harness.recorded.isEmpty())
+
+        advanceUntilIdle()
+
+        assertEquals(listOf(WakeResult.FETCH_FAILED), harness.recorded.map { it.result })
+        scope.cancel()
+    }
+
+    /**
+     * FCM に起こされた 1 回は、FCM の受け口が受け取った時刻・届いたときと送られたときの優先度・FCM が受け付けた時刻・
+     * 元メッセージの時刻を残し、FCM に起こされたものとして記録する。
+     */
+    @Test
+    fun recordsFcmDeliveryOfWake() = runTest {
+        val scope = processScope()
+        val harness = Harness(scope, takes = 1.seconds, result = fetched, wait = wait, now = { 999_999L })
+
+        harness.wake.handle(PollTrigger(messageEpochSeconds = 1_764_000_000L), delivery = fcmDelivery)
+
+        val record = harness.recorded.single()
+        assertEquals(WakeSource.FCM, record.source)
+        assertEquals(fcmDelivery.receivedAtEpochMillis, record.receivedAtEpochMillis)
+        assertEquals(FcmPriority.NORMAL, record.priority)
+        assertEquals(FcmPriority.HIGH, record.originalPriority)
+        assertEquals(fcmDelivery.sentAtEpochMillis, record.fcmSentAtEpochMillis)
+        assertEquals(1_764_000_000L, record.messageEpochSeconds)
+        scope.cancel()
+    }
+
+    /** FCM の配送の情報が無い（debug ビルド限定の受け口から起こした）1 回は、その旨と起こされた時刻で記録し、優先度を持たない。 */
+    @Test
+    fun recordsDebugPollWakeWithoutPriorities() = runTest {
+        val scope = processScope()
+        val harness = Harness(scope, takes = 1.seconds, result = fetched, wait = wait, now = { 123_456L })
+
+        harness.wake.handle(PollTrigger(), delivery = null)
+
+        val record = harness.recorded.single()
+        assertEquals(WakeSource.DEBUG_POLL, record.source)
+        assertEquals(123_456L, record.receivedAtEpochMillis)
+        assertNull(record.priority)
+        assertNull(record.originalPriority)
+        assertNull(record.fcmSentAtEpochMillis)
+        scope.cancel()
+    }
+
+    /** 取得が想定外の例外で終わった（null）1 回も、失敗として記録する。 */
+    @Test
+    fun recordsUnexpectedFailureOfWake() = runTest {
+        val scope = processScope()
+        val harness = Harness(scope, takes = 1.seconds, result = null, wait = wait)
+
+        harness.wake.handle(PollTrigger(), delivery = fcmDelivery)
+        advanceUntilIdle()
+
+        assertEquals(listOf(WakeResult.FAILED), harness.recorded.map { it.result })
+        scope.cancel()
+    }
+
+    /**
+     * 受信経路の計測は、取りに行ける設定がある端末でだけ記録する（UnifiedPush の経路の受信処理も同じ）。受信を閉じたあとは
+     * 設定に依らず記録しない。
+     */
+    @Test
+    fun deliveryRecordingRequiresPollSettingsAndOpenReceive() {
+        listOf(
+            Triple("open and ready", false, ready) to true,
+            Triple("closed", true, ready) to false,
+            Triple("no access token", false, ready.copy(accessToken = null)) to false,
+            Triple("no endpoint", false, ready.copy(unifiedPushEndpoint = null)) to false,
+            Triple("unconfigured", false, PerantaConfig()) to false,
+        ).forEach { (case, expected) ->
+            val (name, closed, config) = case
+            assertEquals(expected, deliveryRecordingEnabled(closed, config), name)
+        }
     }
 
     /** 取りに行ける設定が揃っていれば、UnifiedPush のエンドポイントの topic（クエリを落としたもの）を返す。 */

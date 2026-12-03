@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
 import kotlin.test.Test
@@ -310,6 +311,57 @@ class HealthCheckScreenTest {
         onNodeWithTag("${TAG_HEALTH_LINK_PREFIX}up-self-test").performClick()
         onAllNodesWithTag("${TAG_HEALTH_FIX_PENDING_PREFIX}up-self-test").assertCountEquals(0)
         assertEquals(1, checker.calls)
+    }
+
+    /** 計測の表示（区切りの見出しと行）。 */
+    private val report = HealthReport(
+        id = "delivery",
+        title = "受信経路の計測",
+        note = "読み方の注意",
+        sections = listOf(HealthReportSection(heading = "直近 24 時間", lines = listOf("FCM で起こされた回数: 3 回"))),
+    )
+
+    /** 計測の表示は項目の下の別の区画に出し、全項目が合格なら合格の案内はそのまま出る（要確認に数えない）。 */
+    @Test
+    fun reportIsShownWithoutAffectingAllClear() = runComposeUiTest {
+        setContent {
+            HealthCheckScreen(
+                checker = checker(HealthCheckItem(id = "sms", label = "SMS", state = HealthCheckState.PASS)),
+                loadReports = { listOf(report) },
+            )
+        }
+        onNodeWithTag("${TAG_HEALTH_REPORT_PREFIX}delivery").assertIsDisplayed()
+        onNodeWithText("FCM で起こされた回数: 3 回").assertIsDisplayed()
+        onNodeWithTag(TAG_HEALTH_ALL_CLEAR).assertIsDisplayed()
+    }
+
+    /** 計測の表示は「今すぐ再チェック」で項目と一緒に読み直す。 */
+    @Test
+    fun recheckReloadsReports() = runComposeUiTest {
+        var loads = 0
+        setContent {
+            HealthCheckScreen(
+                checker = checker(HealthCheckItem(id = "sms", label = "SMS", state = HealthCheckState.PASS)),
+                loadReports = {
+                    loads++
+                    listOf(report)
+                },
+            )
+        }
+        onNodeWithTag("${TAG_HEALTH_REPORT_PREFIX}delivery").assertIsDisplayed()
+        onNodeWithTag(TAG_HEALTH_RECHECK).performClick()
+        waitForIdle()
+        assertEquals(2, loads)
+    }
+
+    /** 計測を読む口を渡さなければ、計測の区画は出さない。 */
+    @Test
+    fun noReportSectionWithoutLoader() = runComposeUiTest {
+        setContent {
+            HealthCheckScreen(checker = checker(HealthCheckItem(id = "sms", label = "SMS", state = HealthCheckState.PASS)))
+        }
+        onNodeWithTag(TAG_HEALTH_ALL_CLEAR).assertIsDisplayed()
+        onAllNodesWithTag("${TAG_HEALTH_REPORT_PREFIX}delivery").assertCountEquals(0)
     }
 
     /** externalRefreshKey が変わると再チェックする（Android の ON_RESUME 再チェック相当）。 */

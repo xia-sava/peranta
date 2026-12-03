@@ -16,10 +16,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.sava.peranta.platform.failureForLog
 import to.sava.peranta.platform.ioDispatcher
 import to.sava.peranta.platform.topicForLog
+import to.sava.peranta.receive.FcmWakeRecord
 import to.sava.peranta.receive.PollCatchUpResult
 import to.sava.peranta.receive.PollTrigger
 import kotlin.coroutines.resume
@@ -90,8 +92,52 @@ object PerantaFcm {
                 scope = scope,
                 catchUp = { trigger -> catchUp(appContext, trigger) },
                 scheduleRetry = { scheduleCatchUpWork(appContext) },
+                recordWake = { record -> recordWake(appContext, record) },
             ).also { sharedWake = it }
         }
+
+    /**
+     * 起こされた 1 回を受信経路の計測として記録する（§3.2「受信経路の計測」）。受信を閉じたあとと、取りに行ける設定が
+     * 無い端末では記録しない（[deliveryRecordingEnabled]）。記録の失敗はログに残して続ける。
+     */
+    private suspend fun recordWake(appContext: Context, record: FcmWakeRecord) {
+        if (!deliveryRecordingEnabled(PerantaReceive.isClosed, androidConfigRepository(appContext).load())) return
+        PerantaDeliveryRecords.record(appContext, record)
+    }
+
+    /**
+     * 動作チェックの受信経路の計測に出す FCM の購読の状態（§10.5）を読む。Google Play 開発者サービスが無い端末と、
+     * 購読すべき topic が無い端末では、購読の記録も自動の初期化も読まない。記録・自動の初期化を読めなかったときは
+     * ログに残し、読めなかったものとして返す。
+     */
+    internal suspend fun subscriptionStatus(context: Context): FcmSubscriptionStatus {
+        val appContext = context.applicationContext
+        if (!isGooglePlayServicesPresent(appContext)) return FcmSubscriptionStatus.Unavailable
+        val desired = pollReceiveTopicOf(androidConfigRepository(appContext).load())
+            ?: return FcmSubscriptionStatus.NotConfigured
+        val record = try {
+            fcmRecordCheckOf(desired, SharedPreferencesFcmSubscriptionRecord(appContext).load())
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            log.w { "failed to load fcm subscription record for health check (${failureForLog(error)})" }
+            FcmRecordCheck.UNREADABLE
+        }
+        return FcmSubscriptionStatus.Expected(record, autoInitEnabled())
+    }
+
+    /**
+     * トークンの自動の初期化が有効か。FCM が保存した切り替えを読むため、ディスクの読み込みを伴いうるとして [ioDispatcher] で
+     * 読む。読めなかったときはログに残して null を返す。
+     */
+    private suspend fun autoInitEnabled(): Boolean? = withContext(ioDispatcher) {
+        try {
+            FirebaseMessaging.getInstance().isAutoInitEnabled
+        } catch (error: Exception) {
+            log.w { "failed to read fcm auto init (${failureForLog(error)})" }
+            null
+        }
+    }
 
     /**
      * FCM（または debug ビルド限定の受け口）に起こされたときに、[trigger] をきっかけに受信 topic を取りに行く

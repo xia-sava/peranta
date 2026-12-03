@@ -6,8 +6,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
 import to.sava.peranta.config.PerantaConfig
 import to.sava.peranta.model.nowEpochMillis
+import to.sava.peranta.receive.FcmWakeRecord
 import to.sava.peranta.receive.PollCatchUpResult
 import to.sava.peranta.receive.PollTrigger
+import to.sava.peranta.receive.WakeSource
+import to.sava.peranta.receive.fcmWakeRecordOf
 import to.sava.peranta.roster.topicOf
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -95,6 +98,34 @@ internal fun staleTopicAfterCatchUp(result: PollCatchUpResult?, trigger: PollTri
     }
 
 /**
+ * [trigger] で取りに行って [result] になった 1 回の、受信経路の計測の記録（§3.2「受信経路の計測」）。
+ * [delivery] があれば FCM に起こされたものとし、受け取った時刻・優先度・FCM が受け付けた時刻を残す。無ければ
+ * debug ビルド限定の受け口（DEBUG_POLL、§16）から起こしたものとし、[startedAtEpochMillis] を起こされた時刻とする。
+ */
+internal fun wakeRecordOf(
+    trigger: PollTrigger,
+    delivery: FcmDelivery?,
+    startedAtEpochMillis: Long,
+    result: PollCatchUpResult?,
+): FcmWakeRecord =
+    delivery?.let {
+        fcmWakeRecordOf(
+            receivedAtEpochMillis = it.receivedAtEpochMillis,
+            source = WakeSource.FCM,
+            trigger = trigger,
+            result = result,
+            priority = fcmPriorityOf(it.priority),
+            originalPriority = fcmPriorityOf(it.originalPriority),
+            fcmSentAtEpochMillis = it.sentAtEpochMillis,
+        )
+    } ?: fcmWakeRecordOf(
+        receivedAtEpochMillis = startedAtEpochMillis,
+        source = WakeSource.DEBUG_POLL,
+        trigger = trigger,
+        result = result,
+    )
+
+/**
  * FCM（または debug ビルド限定の受け口）に起こされたときに取りに行き、受け口の処理枠のうちだけ終わりを待つ
  * （§3.2「FCM 経由」）。
  *
@@ -102,23 +133,32 @@ internal fun staleTopicAfterCatchUp(result: PollCatchUpResult?, trigger: PollTri
  * やり直しの仕事を予約する（[scheduleRetry]）。実行途中のコマンドを途中で切ると、記録済みのため二度と実行されない
  * （§3.4「重複の排除」）。取得がやり直しの対象の結果（[pollCatchUpNeedsRetry]）で終わったときも、終わった時点で
  * 予約する。
+ * 取得が終わった時点で、起こされた 1 回を受信経路の計測として記録する（[recordWake]、§3.2「受信経路の計測」）。
+ * 待ちきれなかった取得も、終わった時点で記録する。
  *
  * @param catchUp きっかけで取りに行く。想定外の例外で終わったときは null を返す。
+ * @param recordWake 起こされた 1 回を記録する。記録の失敗はこの中でログに残し、例外を投げない。
  */
 internal class PollWake(
     private val scope: CoroutineScope,
     private val catchUp: suspend (PollTrigger) -> PollCatchUpResult?,
     private val scheduleRetry: suspend () -> Unit,
+    private val recordWake: suspend (FcmWakeRecord) -> Unit,
     private val wait: Duration = RECEIVER_WAIT,
     private val log: Logger = Logger.withTag("PollWake"),
     private val now: () -> Long = ::nowEpochMillis,
 ) {
 
-    /** [trigger] で取りに行く。[delivery] は FCM の配送の情報で、ログに添える（FCM 以外から起こされたときは null）。 */
+    /**
+     * [trigger] で取りに行く。[delivery] は FCM の配送の情報で、ログと記録に添える（FCM 以外から起こされたときは null）。
+     */
     suspend fun handle(trigger: PollTrigger, delivery: FcmDelivery?) {
         val startedAt = now()
         val running = scope.async {
-            catchUp(trigger).also { result -> if (pollCatchUpNeedsRetry(result)) scheduleRetry() }
+            catchUp(trigger).also { result ->
+                if (pollCatchUpNeedsRetry(result)) scheduleRetry()
+                recordWake(wakeRecordOf(trigger, delivery, startedAt, result))
+            }
         }
         val finished = withTimeoutOrNull(wait) { running.join() } != null
         val waited = (now() - startedAt).milliseconds

@@ -2,10 +2,15 @@ package to.sava.peranta.android
 
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.withContext
 import to.sava.peranta.config.PerantaConfig
+import to.sava.peranta.model.nowEpochMillis
+import to.sava.peranta.platform.ioDispatcher
 import to.sava.peranta.ui.HealthCheckItem
 import to.sava.peranta.ui.HealthCheckState
 import to.sava.peranta.ui.HealthChecker
+import to.sava.peranta.ui.HealthReport
+import to.sava.peranta.ui.deliveryReport
 import to.sava.peranta.ui.receiveSetupHealthItems
 
 /** 省電力設定へ直接誘導できず案内のみを出すメーカー（AQUOS の SHARP など）。 */
@@ -16,6 +21,7 @@ private val OEM_POWER_SAVE_MANUFACTURERS = setOf("SHARP")
  * 権限・省電力除外の実判定と「直す」操作・素材は [AndroidSetupProbe] に委ね、結果を [HealthCheckItem] に写す。
  * UnifiedPush 系は受信のセットアップ手順（[AndroidReceiveSetupProvider]）を診断項目へ変換し、
  * 修復手段は持たず [onOpenReceiveSetup] で受信のセットアップ画面へ誘導するだけにする。
+ * 合否を持たない受信経路の計測（FCM の購読の状態を含む）は、項目とは別に [reports] で返す。
  */
 class AndroidHealthChecker(
     context: Context,
@@ -47,6 +53,24 @@ class AndroidHealthChecker(
             }
             oemGuidanceItem()?.let { add(it) }
         }
+    }
+
+    /**
+     * 合否を持たない受信経路の計測（§10.5）。FCM の購読の状態（[fcmSubscriptionSection]）と、届き方の記録の集計を
+     * 並べる。FCM を使う端末（Google Play 開発者サービスがあり、取りに行ける設定が揃っている）でだけ返し、それ以外では
+     * 空を返す。記録を読めなかったときの扱いは [deliveryReport] が持つ。
+     * 記録の読み込みと集計は、画面のスレッドを止めないよう [ioDispatcher] で行う。
+     */
+    suspend fun reports(): List<HealthReport> {
+        val subscription = fcmSubscriptionSection(PerantaFcm.subscriptionStatus(appContext)) ?: return emptyList()
+        val report = withContext(ioDispatcher) {
+            deliveryReport(
+                now = nowEpochMillis(),
+                statusSections = listOf(subscription),
+                loadRecords = { now -> PerantaDeliveryRecords.loadRecent(appContext, now) },
+            )
+        }
+        return listOf(report)
     }
 
     /** 受信して通知を表示する端末か（受信設定が揃っている）。送信端末もエラー通知・受信通知を表示する。 */

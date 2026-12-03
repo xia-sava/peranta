@@ -21,6 +21,7 @@ import to.sava.peranta.net.NtfyEvent
 import to.sava.peranta.net.SELF_TEST_MARKER_PREFIX
 import to.sava.peranta.net.createNtfyHttpClient
 import to.sava.peranta.platform.ioDispatcher
+import to.sava.peranta.receive.DeliveryRoute
 import to.sava.peranta.receive.FileSeenIdStore
 import to.sava.peranta.receive.LocalDismissCommandExecutor
 import to.sava.peranta.receive.PollCatchUp
@@ -35,6 +36,7 @@ import to.sava.peranta.receive.TimelineOperations
 import to.sava.peranta.receive.isRevisionImagesCurrent
 import to.sava.peranta.receive.notificationDisplayFor
 import to.sava.peranta.receive.publishingCommandAcknowledger
+import to.sava.peranta.receive.receivedMessageRecordOf
 import to.sava.peranta.receive.revisionRefreshFor
 import to.sava.peranta.receive.seenIdFileIn
 import to.sava.peranta.roster.RosterFetchResult
@@ -65,6 +67,7 @@ private const val EVENT_TOPIC_LABEL = "unifiedpush"
  * StateFlow [items] を UI が購読することで、受信のたびにタイムラインが即時更新される。
  * パイプラインを共有することで seenIds も共有され、並行して届く同一 id メッセージの重複追記を防ぐ。
  * 2 つの経路から同じメッセージが届いても、後から届いた方は重複として捨てられる（§3.4）。
+ * どの経路から渡したメッセージがどう扱われたかは、受信経路の計測として記録する（§3.2「受信経路の計測」）。
  */
 object PerantaReceive {
 
@@ -168,6 +171,7 @@ object PerantaReceive {
      * 復号 → 宛先検証 → 失効判定 → タイムライン反映を受信中核に委ね、
      * 反映されたアイテムを OS 通知として表示する（§3.2）。設定不足なら復号できないため何もしない。
      * 受信を閉じたあと（[close]）も何もしない。
+     * 処理の結果は受信経路の計測として記録する（[recordReceived]、§3.2「受信経路の計測」）。
      */
     suspend fun handleEnvelope(context: Context, rawMessage: String) {
         val appContext = context.applicationContext
@@ -181,7 +185,9 @@ object PerantaReceive {
                 log.i { "receive closed; dropping incoming message" }
                 return
             }
-            held.handleEvent(eventFor(rawMessage))
+            val receivedAt = nowEpochMillis()
+            val outcome = held.handleEvent(eventFor(rawMessage, receivedAt))
+            recordReceived(appContext, config, DeliveryRoute.UNIFIED_PUSH, receivedAt, outcome)
         }
     }
 
@@ -220,7 +226,7 @@ object PerantaReceive {
      * 組む途中で失敗したときは例外を投げる。受信処理と同じ排他（[mutex]）の中で行い、終えたら放す。
      */
     private suspend fun preparePipelineForPoll(appContext: Context) {
-        mutex.withLock { pollDeliveryPipelineLocked(appContext) }
+        mutex.withLock { pollDeliveryPipelineLocked(appContext, androidConfigRepository(appContext).load()) }
     }
 
     /**
@@ -395,14 +401,30 @@ object PerantaReceive {
 
     /**
      * UnifiedPush で受け取った Envelope 文字列を受信イベントに包む。UnifiedPush は ntfy のメッセージ id と時刻を
-     * 運ばないため、id は空とし、時刻には受け取った時刻を [NtfyEvent.time] と同じ UNIX 秒で入れる。
+     * 運ばないため、id は空とし、時刻には受け取った時刻 [receivedAtEpochMillis] を [NtfyEvent.time] と同じ UNIX 秒で入れる。
      */
-    private fun eventFor(rawMessage: String): NtfyEvent = NtfyEvent(
+    private fun eventFor(rawMessage: String, receivedAtEpochMillis: Long): NtfyEvent = NtfyEvent(
         id = "",
-        time = nowEpochMillis().milliseconds.inWholeSeconds,
+        time = receivedAtEpochMillis.milliseconds.inWholeSeconds,
         topic = EVENT_TOPIC_LABEL,
         message = rawMessage,
     )
+
+    /**
+     * [route] から [receivedAtEpochMillis] に受信処理へ渡したメッセージの結果 [outcome] を、受信経路の計測として
+     * 記録する（§3.2「受信経路の計測」）。受信処理の排他の中で呼び、受信処理の順に記録する。取りに行ける設定が無い
+     * 端末（[config]、[deliveryRecordingEnabled]）では記録しない。記録の失敗はログに残して続ける。
+     */
+    private suspend fun recordReceived(
+        appContext: Context,
+        config: PerantaConfig,
+        route: DeliveryRoute,
+        receivedAtEpochMillis: Long,
+        outcome: ReceiveOutcome,
+    ) {
+        if (!deliveryRecordingEnabled(closed, config)) return
+        PerantaDeliveryRecords.record(appContext, receivedMessageRecordOf(route, receivedAtEpochMillis, outcome))
+    }
 
     /**
      * タイムライン UI 用の操作束を作る（§10.1、[TimelineOperations.timelineActions]）。
@@ -554,16 +576,22 @@ object PerantaReceive {
     /**
      * 取りに行って受け取ったイベント 1 件を受信処理へ渡す（[PollCatchUp] の handleEvent）。受信処理の排他の中で行う。
      * 受信を閉じたあと・受信設定が足りずパイプラインを組めないときは、渡し終えた扱いにしないよう例外を投げる。
+     * 処理の結果は受信経路の計測として記録する（[recordReceived]、§3.2「受信経路の計測」）。
      */
     private suspend fun handlePolledEvent(appContext: Context, event: NtfyEvent): ReceiveOutcome =
-        mutex.withLock { pollDeliveryPipelineLocked(appContext).handleEvent(event) }
+        mutex.withLock {
+            val config = androidConfigRepository(appContext).load()
+            val held = pollDeliveryPipelineLocked(appContext, config)
+            val receivedAt = nowEpochMillis()
+            held.handleEvent(event)
+                .also { outcome -> recordReceived(appContext, config, DeliveryRoute.FCM, receivedAt, outcome) }
+        }
 
     /**
-     * 取りに行ったメッセージを渡す受信パイプラインを返し、無ければ組む。[mutex] の中で呼ぶ。渡せない
+     * 取りに行ったメッセージを渡す受信パイプラインを返し、無ければ [config] で組む。[mutex] の中で呼ぶ。渡せない
      * （[pollDeliveryBlocker]）ときは、渡し終えた扱いにしないよう例外を投げる。
      */
-    private suspend fun pollDeliveryPipelineLocked(appContext: Context): ReceivePipeline {
-        val config = androidConfigRepository(appContext).load()
+    private suspend fun pollDeliveryPipelineLocked(appContext: Context, config: PerantaConfig): ReceivePipeline {
         pollDeliveryBlocker(closed, config)?.let { reason -> throw IllegalStateException(reason) }
         return checkNotNull(pipelineLocked(appContext, config)) { "receive closed" }
     }

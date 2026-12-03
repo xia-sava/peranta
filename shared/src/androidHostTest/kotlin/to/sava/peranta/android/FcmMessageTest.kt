@@ -1,5 +1,7 @@
 package to.sava.peranta.android
 
+import com.google.firebase.messaging.RemoteMessage
+import to.sava.peranta.receive.FcmPriority
 import to.sava.peranta.receive.PollTrigger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -7,7 +9,7 @@ import kotlin.test.assertNull
 
 /**
  * ntfy が FCM で送ったメッセージの data から取りに行くきっかけを組む [pollTriggerOf]（§3.2「FCM 経由」）と、
- * 優先度のログ表記 [fcmPriorityLabel] を検証する。
+ * 優先度のログ表記 [fcmPriorityLabel]・受信経路の計測に残す種別 [fcmPriorityOf] を検証する。
  */
 class FcmMessageTest {
 
@@ -90,5 +92,16 @@ class FcmMessageTest {
         listOf(1 to "high", 2 to "normal", 0 to "unknown", 9 to "unknown").forEach { (priority, label) ->
             assertEquals(label, fcmPriorityLabel(priority), "priority=$priority")
         }
+    }
+
+    /** FCM の優先度は high・normal・それ以外の種別として受信経路の計測に残す。 */
+    @Test
+    fun mapsPrioritiesForDeliveryRecords() {
+        listOf(
+            RemoteMessage.PRIORITY_HIGH to FcmPriority.HIGH,
+            RemoteMessage.PRIORITY_NORMAL to FcmPriority.NORMAL,
+            RemoteMessage.PRIORITY_UNKNOWN to FcmPriority.UNKNOWN,
+            9 to FcmPriority.UNKNOWN,
+        ).forEach { (priority, expected) -> assertEquals(expected, fcmPriorityOf(priority), "priority=$priority") }
     }
 }

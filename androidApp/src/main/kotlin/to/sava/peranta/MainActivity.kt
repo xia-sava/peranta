@@ -67,6 +67,7 @@ import to.sava.peranta.android.PerantaUnifiedPush
 import to.sava.peranta.android.acceptedSharedStreams
 import to.sava.peranta.android.androidConfigRepository
 import to.sava.peranta.android.eraseCachedAppData
+import to.sava.peranta.android.eraseDeliveryRecordFiles
 import to.sava.peranta.android.eraseSeenIdFiles
 import to.sava.peranta.android.eraseSendRetryQueue
 import to.sava.peranta.android.eraseTimelineFiles
@@ -606,6 +607,7 @@ class MainActivity : ComponentActivity() {
                                     externalRefreshKey = resumeTick,
                                     onCopyText = { text, sensitive -> copyText(text, sensitive) },
                                     showHeader = false,
+                                    loadReports = { healthChecker.reports() },
                                 )
 
                                 ShellDestination.ReceiveSetup -> ReceiveSetupScreen(
@@ -906,14 +908,15 @@ class MainActivity : ComponentActivity() {
 
     /**
      * 端末内の消去のうち、FCM の状態を除くもの（§11）。送信の再送キュー → 設定と秘密 → タイムライン履歴 →
-     * 重複排除の記録 → キャッシュの順に消す。設定を消したあとは中断点を置かない。呼び出し側が続けて終了するまで、
-     * 同じスレッドで動くほかの処理を割り込ませないため。
+     * 重複排除の記録 → 受信経路の計測の記録 → キャッシュの順に消す。設定を消したあとは中断点を置かない。
+     * 呼び出し側が続けて終了するまで、同じスレッドで動くほかの処理を割り込ませないため。
      */
     private suspend fun eraseDeviceData() {
         eraseSendRetryQueue(this)
         androidConfigRepository().clear()
         eraseTimelineFiles(filesDir)
         eraseSeenIdFiles(filesDir)
+        eraseDeliveryRecordFiles(filesDir)
         eraseCachedAppData(cacheDir)
     }
 }

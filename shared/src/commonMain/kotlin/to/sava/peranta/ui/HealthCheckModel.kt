@@ -55,6 +55,20 @@ sealed interface FixAid {
 }
 
 /**
+ * 動作チェックの項目とは別の区画に、合否を持たずに並べる計測の表示（§10.5）。項目ではないため、要確認の件数・
+ * 全項目合格の案内・警告バナーの判定には入らない。[sections] は見出しごとの行、[note] は読み方の注意で、無ければ null。
+ */
+data class HealthReport(
+    val id: String,
+    val title: String,
+    val sections: List<HealthReportSection>,
+    val note: String? = null,
+)
+
+/** 計測の表示（[HealthReport]）の 1 区切り。[lines] は 1 行ずつの文。 */
+data class HealthReportSection(val heading: String, val lines: List<String>)
+
+/**
  * プラットフォーム依存のチェックを実行して動作チェックの項目一覧を返す（§10.5）。
  * PackageManager / UnifiedPush / PowerManager やレジストリなどの実アクセスは各プラットフォームへ隔離し、
  * commonMain の画面と集計・遷移判定は結果の [HealthCheckItem] だけを扱う。
@@ -130,3 +144,6 @@ const val TAG_HEALTH_FIX_GUIDANCE_OK_PREFIX: String = "health-fix-guidance-ok-"
 
 /** 案内ダイアログの補助ボタンのタグ接頭辞（末尾に item id + "-" + インデックスを付ける）。 */
 const val TAG_HEALTH_FIX_AID_PREFIX: String = "health-fix-aid-"
+
+/** 計測の表示のタグ接頭辞（末尾に report id を付ける）。 */
+const val TAG_HEALTH_REPORT_PREFIX: String = "health-report-"
