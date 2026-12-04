@@ -34,8 +34,7 @@ class PerantaUnifiedPushReceiver : MessagingReceiver() {
         }
         val appContext = context.applicationContext
         log.i { "new endpoint received (instance=$instance)" }
-        val repo = androidConfigRepository(appContext)
-        repo.save(repo.load().copy(unifiedPushEndpoint = endpoint.url))
+        androidConfigRepository(appContext).recordUnifiedPushEndpoint(endpoint.url)
         val pendingResult = goAsync()
         scope.launch {
             try {
@@ -84,8 +83,7 @@ class PerantaUnifiedPushReceiver : MessagingReceiver() {
         }
         log.i { "unifiedpush unregistered (instance=$instance)" }
         val appContext = context.applicationContext
-        val repo = androidConfigRepository(appContext)
-        repo.save(repo.load().copy(unifiedPushEndpoint = null))
+        androidConfigRepository(appContext).recordUnifiedPushEndpoint(null)
         val pendingResult = goAsync()
         scope.launch {
             try {

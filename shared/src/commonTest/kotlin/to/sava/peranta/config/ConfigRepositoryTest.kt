@@ -152,6 +152,26 @@ class ConfigRepositoryTest {
         assertNull(repo.load().unifiedPushEndpoint)
     }
 
+    /**
+     * recordUnifiedPushEndpoint はエンドポイントの 1 項目だけを書き換え（null なら消し）、ほかの項目を
+     * 読み込み時点の値へ巻き戻さない。
+     */
+    @Test
+    fun recordUnifiedPushEndpointTouchesOnlyEndpoint() {
+        val settings = MapSettings()
+        val repo = ConfigRepository(settings, SettingsSecretStore(settings))
+        repo.save(PerantaConfig(deviceName = "before"))
+        repo.save(repo.load().copy(deviceName = "after"))
+
+        repo.recordUnifiedPushEndpoint("https://peranta.example.com/UPxyz")
+        assertEquals("https://peranta.example.com/UPxyz", repo.load().unifiedPushEndpoint)
+        assertEquals("after", repo.load().deviceName)
+
+        repo.recordUnifiedPushEndpoint(null)
+        assertNull(repo.load().unifiedPushEndpoint)
+        assertEquals("after", repo.load().deviceName)
+    }
+
     /** ensureReceiveTopic は未設定なら端末名から topic を生成し、以後は同じ値を返す。 */
     @Test
     fun ensureReceiveTopicGeneratesAndPersists() {

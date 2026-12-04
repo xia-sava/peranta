@@ -127,6 +127,15 @@ class ConfigRepository(
     }
 
     /**
+     * UnifiedPush のエンドポイントを記録する（null なら消す、§8）。ディストリビュータからの通知は設定の画面の保存と
+     * 並行して届くため、[save] のように全項目を書き戻すと画面で変えた設定を巻き戻しかねない。この 1 項目だけを
+     * [save] と共通のロックの下で書き換える。
+     */
+    fun recordUnifiedPushEndpoint(endpoint: String?): Unit = runBlocking {
+        configMutex.withLock { putOrRemove(KEY_UNIFIED_PUSH_ENDPOINT, endpoint) }
+    }
+
+    /**
      * フィルタルールだけを排他的に読み書き更新する（§7 のアプリフィルタ操作向け）。
      * [save] と違い共有鍵の再保存など他項目には触れないため、チェックボックス操作のたびに呼んでも軽い。
      * [transform] が入力と同じインスタンスを返したときは変化なしとみなし、書き込みを省く。
