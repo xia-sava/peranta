@@ -20,6 +20,10 @@ services:
       - ./.local/data:/var/lib/ntfy
       # cache.db と添付（attachment-cache-dir=/var/cache/ntfy/attachments、§4.3）の両方がこの下に入る
       - ./.local/cache:/var/cache/ntfy
+      # FCM のサービスアカウント鍵の置き場（本番と同じ。README.md「FCM で Android を起こす」）
+      - ./firebase:/etc/ntfy/firebase:ro
     environment:
       NTFY_BASE_URL: "http://localhost:8090"
+      # .env に PERANTA_FIREBASE_KEY が無ければ空になり、FCM を使わずに動く
+      NTFY_FIREBASE_KEY_FILE: "${PERANTA_FIREBASE_KEY:+/etc/ntfy/firebase/${PERANTA_FIREBASE_KEY}}"
     restart: unless-stopped

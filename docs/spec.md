@@ -1249,9 +1249,10 @@ peranta-blob-{random}          # 画像/ファイル転送の暗号化 blob 置�
     その topic を購読している Android にしか届かず、Desktop は ntfy の優先度を見ないため、宛先で分けない。
   - 優先度は `X-Priority` ヘッダで渡す。`Priority` は HTTP の優先度（RFC 9218）と同名で、前段のプロキシが
     書き換えると ntfy は値を無視する。
-  - 鍵は `server.yml` に書かず、本番の `compose.yaml` が `.env` の `PERANTA_FIREBASE_KEY` から環境変数
-    `NTFY_FIREBASE_KEY_FILE` を組んで渡す。ntfy は鍵の指定があるのにファイルが無いと起動しないため、
-    `server.yml` に書くと鍵を持たない開発用が起動できなくなる。指定が無ければ FCM を使わずに動く。
+  - 鍵は `server.yml` に書かず、`compose.yaml`（本番）と `compose.dev.yaml`（開発）が `.env` の
+    `PERANTA_FIREBASE_KEY` から環境変数 `NTFY_FIREBASE_KEY_FILE` を組んで渡す。ntfy は鍵の指定があるのに
+    ファイルが無いと起動しないため、`server.yml` に書くと鍵を持たない環境が起動できなくなる。指定が無ければ
+    FCM を使わずに動く。
   - 鍵には「Firebase Cloud Messaging API 管理者」のロールだけを持つサービスアカウントのものを使う。
     置き場 `server/firebase/` は中身を gitignore したうえでディレクトリ自体はリポジトリに含め、ディレクトリごと
     マウントする（無いまま起動すると Docker が root 所有で作り、鍵を置けなくなる）。

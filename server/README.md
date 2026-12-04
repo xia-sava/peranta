@@ -128,12 +128,13 @@ docker compose exec ntfy ntfy token add peranta
 ntfy は Firebase Cloud Messaging（FCM）のサービスアカウント鍵を渡すと、publish のたびに同じ名前の
 FCM topic へメッセージを送る。`auth-default-access: deny-all` なので、このメッセージに本文は載らない。
 載るのは topic 名・メッセージ id・時刻・優先度だけの `poll_request` で、本文は受け手が ntfy から取りに行く。
-鍵を渡さなければ ntfy は FCM を使わずに動き、開発用の `compose.dev.yaml` も鍵を必要としない。
+鍵を渡さなければ ntfy は FCM を使わずに動く。開発用の `compose.dev.yaml` も同じ書き方で鍵を受け取れ、
+指定しなければ鍵を必要としない。
 
 **FCM へのメッセージは Android 宛に限らず、すべての topic の publish について送られる。** Google には
 topic 名と publish の時刻が渡る。Desktop の受信 topic には端末名が入る（`../docs/spec.md` §8）。
 
-`compose.yaml` は鍵の指定を `.env` から組むのに Docker Compose v2.8.0 以降の展開を使う。
+`compose.yaml` と `compose.dev.yaml` は、鍵の指定を `.env` から組むのに Docker Compose v2.8.0 以降の展開を使う。
 
 ### 鍵を作る
 
@@ -192,4 +193,8 @@ docker compose -f compose.dev.yaml up -d
 ユーザー・ACL・トークンの作り方は本番と同じ（`-f compose.dev.yaml` を付ける）。
 データと発行したトークンの控えは `.local/` に置く（gitignore 済み）。
 
-開発ビルドは TLS 既定オフなのでこのまま接続できる。リリースビルドは HTTPS 固定。
+開発ビルドも TLS は既定で有効なので、このローカルの ntfy へつなぐときは設定で無効にする（Desktop は
+`PERANTA_TLS=false`、Android の debug ビルドは `DEBUG_CONFIG` の `--es tls false`）。リリースビルドは HTTPS 固定。
+
+FCM まで通して確かめるときは、本番と同じく鍵を `firebase/` に置き、`.env` の `PERANTA_FIREBASE_KEY` に
+ファイル名を書いてから起動する（「FCM で Android を起こす」）。
