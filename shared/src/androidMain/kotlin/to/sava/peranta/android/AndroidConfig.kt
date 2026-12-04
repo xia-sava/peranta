@@ -24,7 +24,7 @@ private fun isDebuggableBuild(context: Context): Boolean =
 
 /**
  * Android 用の [ConfigRepository] を生成する。秘密の保管も同じ settings を使う。
- * リリースビルドでは TLS を常に有効へ強制し、debug ビルドでは保存値（既定は無効）を尊重する（§16）。
+ * リリースビルドでは TLS を常に有効へ強制し、debug ビルドでは保存値（既定は有効）を尊重する（§16）。
  */
 fun androidConfigRepository(context: Context = AndroidApp.context): ConfigRepository =
     androidSettings(context).let { settings ->

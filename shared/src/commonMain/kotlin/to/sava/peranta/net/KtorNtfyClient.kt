@@ -149,7 +149,8 @@ class KtorNtfyClient(
 /**
  * ntfy の WebSocket 購読 URL を組み立てる。
  * [since] に最終受信メッセージの ID を渡すと `?since=<id>` を付けて再接続時の取りこぼしを回収する（初回は null）。
- * ntfy はメッセージ ID を排他境界として扱うため、最終受信イベントの再配送を避けられる。
+ * ntfy はその ID のメッセージ自身は返さないが、同じ秒に届いたほかのメッセージは返し直すことがある。
+ * 返し直されたものは受信の重複排除（§3.4）で捨てる。
  */
 internal fun ntfyWsUrl(useTls: Boolean, authority: String, topic: String, since: String?): String {
     val scheme = if (useTls) "wss" else "ws"
