@@ -28,7 +28,7 @@ interface NtfyClient {
      * [topic] へ [body] を POST する。
      * [cache] が true のときは `Cache` ヘッダを付けず、サーバの `cache-duration`（§9）に従って保持させる。
      * false のときは `Cache: no` を付け、サーバに残さない。
-     * 優先度は宛先に依らず [NTFY_PUBLISH_PRIORITY] とし、ntfy に FCM へ high で知らせさせる（§9）。
+     * 優先度は宛先に依らず [NTFY_PUBLISH_PRIORITY] とし、ntfy に FCM へ high で送らせる（§9）。
      */
     suspend fun publish(topic: String, body: String, cache: Boolean = true)
 

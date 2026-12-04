@@ -36,7 +36,7 @@ flowchart LR
     Phone -- "E2E 暗号化して publish" --> Server
     Server -- "WebSocket" --> PC
     Server -- "UnifiedPush" --> Tablet
-    Server -- "本文なしで知らせる" --> FCM
+    Server -- "poll_request（本文なし）" --> FCM
     FCM -- "起こす" --> Tablet
     Tablet -- "取りに行く" --> Server
     PC -. "消す・返信する" .-> Server

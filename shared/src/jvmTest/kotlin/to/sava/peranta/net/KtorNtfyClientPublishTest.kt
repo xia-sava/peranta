@@ -72,7 +72,7 @@ class KtorNtfyClientPublishTest {
     }
 
     /**
-     * publish は cache の指定に依らず優先度 4 を付け、ntfy に FCM へ high で知らせさせる。ヘッダは HTTP の
+     * publish は cache の指定に依らず優先度 4 を付け、ntfy に FCM へ high で送らせる。ヘッダは HTTP の
      * `Priority`（RFC 9218）と取り違えられない `X-Priority` を使う。
      */
     @Test
