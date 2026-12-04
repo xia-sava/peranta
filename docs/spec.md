@@ -31,7 +31,7 @@
 
 ### 非ゴール（現時点）
 
-- iOS 受信対応（iOS は APNs 強制で脱 Google/Apple が崩れるため、当面対象外）。
+- iOS 受信対応（iOS には UnifiedPush に当たる自前の経路を並べられず、APNs だけに頼ることになるため、当面対象外）。
 - Desktop の macOS 対応（Windows 専用でよい。Windows 固有のネイティブ連携を躊躇なく使う）。
 - クリップボード同期・自由文メッセージングなど Pushbullet 相当のフル機能の一部（ペイロードの `type` 設計に拡張余地だけ残す。§4）。
 - 瞬時（sub-second）配信保証（「多少のラグ許容」が前提）。
