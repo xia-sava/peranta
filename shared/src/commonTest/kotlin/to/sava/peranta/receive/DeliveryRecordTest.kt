@@ -169,6 +169,47 @@ class DeliveryRecordTest {
         }
     }
 
+    /** 受信処理へ渡した経路は、どの値もそれぞれの保存名で書き出され、読み戻すと同じ記録になる。 */
+    @Test
+    fun routesUseTheirSavedNames() {
+        val savedNames = mapOf(
+            DeliveryRoute.UNIFIED_PUSH to "unifiedPush",
+            DeliveryRoute.FCM to "fcm",
+            DeliveryRoute.RETRY to "retry",
+            DeliveryRoute.PERIODIC to "periodic",
+        )
+        assertEquals(DeliveryRoute.entries.toSet(), savedNames.keys)
+
+        savedNames.forEach { (route, savedName) ->
+            val record = receivedMessageRecordOf(route, now, ReceiveOutcome.Processed(summary))
+
+            val line = PerantaJson.encodeToString(DeliveryRecord.serializer(), record)
+
+            assertTrue(line.contains("\"route\":\"$savedName\""), line)
+            assertEquals(record, PerantaJson.decodeFromString(DeliveryRecord.serializer(), line))
+        }
+    }
+
+    /** 起こしたものは、どの値もそれぞれの保存名で書き出され、読み戻すと同じ記録になる。 */
+    @Test
+    fun wakeSourcesUseTheirSavedNames() {
+        val savedNames = mapOf(
+            WakeSource.FCM to "fcm",
+            WakeSource.DEBUG_POLL to "debugPoll",
+            WakeSource.PERIODIC to "periodic",
+        )
+        assertEquals(WakeSource.entries.toSet(), savedNames.keys)
+
+        savedNames.forEach { (source, savedName) ->
+            val record = fcmWakeRecordOf(now, source, PollTrigger(messageEpochSeconds = 9), fetched)
+
+            val line = PerantaJson.encodeToString(DeliveryRecord.serializer(), record)
+
+            assertTrue(line.contains("\"source\":\"$savedName\""), line)
+            assertEquals(record, PerantaJson.decodeFromString(DeliveryRecord.serializer(), line))
+        }
+    }
+
     /** topic の違うきっかけで起こされた 1 回の記録に、きっかけの topic も結果が持つ topic も入らない。 */
     @Test
     fun wakeRecordKeepsTopicOut() {

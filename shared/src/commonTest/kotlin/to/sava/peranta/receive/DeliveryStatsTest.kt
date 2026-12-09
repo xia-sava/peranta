@@ -175,6 +175,45 @@ class DeliveryStatsTest {
         assertEquals(1, stats.fcmOnly)
     }
 
+    /**
+     * やり直しの仕事と定期取得で取りに行ったメッセージは、経路の比較で FCM の経路として数える。FCM で起こされた取得と
+     * 重なっても両方の経路で届いたとはせず、UnifiedPush と重なれば FCM の経路が後だったものとして差を出す。
+     */
+    @Test
+    fun retryAndPeriodicArrivalsCountAsFcmRoute() {
+        val at = now - HOUR
+        val records = listOf(
+            message(at, DeliveryRoute.RETRY, DeliveryOutcome.PROCESSED, id = "r1"),
+            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, id = "p1"),
+            message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED, id = "f1"),
+            message(at + 1_000, DeliveryRoute.RETRY, DeliveryOutcome.DUPLICATE, id = "f1"),
+            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "u1"),
+            message(at + 2_000, DeliveryRoute.PERIODIC, DeliveryOutcome.DUPLICATE, id = "u1"),
+        )
+
+        val stats = day(records)
+
+        assertEquals(3, stats.fcmOnly)
+        assertEquals(0, stats.unifiedPushOnly)
+        assertEquals(1, stats.bothRoutes)
+        assertEquals(0, stats.fcmFirst)
+        assertEquals(MillisSpread(medianMillis = 2_000, maxMillis = 2_000), stats.fcmLateLag)
+        assertNull(stats.unifiedPushLateLag)
+    }
+
+    /** 定期取得の回は、FCM に起こされた回数・引き下げ・取りに行けなかった回数・遅れのどれにも数えない。 */
+    @Test
+    fun periodicWakesAreExcludedFromFcmWakes() {
+        val records = listOf(wake(now - HOUR, source = WakeSource.PERIODIC, result = WakeResult.FETCH_FAILED))
+
+        val stats = day(records)
+
+        assertEquals(0, stats.fcmWakes)
+        assertEquals(0, stats.highPriorityWakes)
+        assertEquals(0, stats.failedWakes)
+        assertNull(stats.wakeDelay)
+    }
+
     /** 取りに行けなかった回数は、取得の失敗・カーソルを読めない・想定外の例外を数え、ほかの結果は数えない。 */
     @Test
     fun failedWakesCountResultsThatNeedRetry() {

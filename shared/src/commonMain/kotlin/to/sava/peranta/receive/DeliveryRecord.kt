@@ -25,9 +25,17 @@ enum class DeliveryRoute {
     @SerialName("unifiedPush")
     UNIFIED_PUSH,
 
-    /** FCM で起こされて、またはやり直しの仕事で、ntfy へ取りに行った。 */
+    /** FCM（または debug ビルド限定の受け口）に起こされて、ntfy へ取りに行った。 */
     @SerialName("fcm")
     FCM,
+
+    /** やり直しの仕事で、ntfy へ取りに行った。 */
+    @SerialName("retry")
+    RETRY,
+
+    /** 定期取得で、ntfy へ取りに行った。 */
+    @SerialName("periodic")
+    PERIODIC,
 }
 
 /** 受信処理の結果の種別（[ReceiveOutcome] の具象型）。 */
@@ -79,6 +87,10 @@ enum class WakeSource {
     /** debug ビルド限定の受け口（DEBUG_POLL、§16）。集計から除く。 */
     @SerialName("debugPoll")
     DEBUG_POLL,
+
+    /** 定期取得。 */
+    @SerialName("periodic")
+    PERIODIC,
 }
 
 /** 起こされて取りに行った結果の種別（[PollCatchUpResult] の具象型）。 */

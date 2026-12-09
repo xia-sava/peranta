@@ -19,12 +19,14 @@ import androidx.work.WorkerParameters
 import androidx.work.await
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
+import to.sava.peranta.receive.DeliveryRoute
 import to.sava.peranta.receive.PollTrigger
 import java.util.concurrent.TimeUnit
 
 /**
  * FCM で起こされたときの取得をやり直す WorkManager の仕事（§3.2「FCM 経由」）。きっかけ（topic・時刻・元メッセージの
- * id）を持たず、カーソルから取りに行く（[PerantaReceive.catchUp]）。
+ * id）を持たず、カーソルから取りに行く（[PerantaReceive.catchUp]）。受け取ったメッセージは、やり直しの経路
+ * （[DeliveryRoute.RETRY]）として受信経路の計測に記録する（§3.2「受信経路の計測」）。
  *
  * 取得はプロセスの寿命のスコープで走らせ（[PerantaFcm.startCatchUp]）、この仕事はその終わりを待つ。WorkManager が
  * 仕事を止めても、実行途中のコマンドを途中で切らない。取得に失敗したときと、カーソルを読めなかったときは、
@@ -44,7 +46,7 @@ class PollCatchUpWorker(
             log.w { "poll catch-up attempts exhausted ($runAttemptCount); giving up" }
             return Result.failure()
         }
-        val result = PerantaFcm.startCatchUp(applicationContext, PollTrigger()).await()
+        val result = PerantaFcm.startCatchUp(applicationContext, PollTrigger(), DeliveryRoute.RETRY).await()
         if (pollCatchUpNeedsRetry(result)) {
             log.w { "poll catch-up failed (attempt ${runAttemptCount + 1}/$MAX_ATTEMPTS); backing off" }
             return Result.retry()

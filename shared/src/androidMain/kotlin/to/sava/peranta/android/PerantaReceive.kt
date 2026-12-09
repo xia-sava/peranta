@@ -195,14 +195,15 @@ object PerantaReceive {
      * FCM で起こされたときに受信 topic を ntfy へ取りに行き、受け取ったメッセージを受信処理へ渡す
      * （§3.2「FCM 経由」、[PollCatchUp.catchUp]）。受信を閉じたあと（[close]）と、取りに行ける設定
      * （[pollReceiveTopicOf]）が揃っていないときは取りに行かず、[PollCatchUpResult.NotConfigured] を返す
-     * （[pollReceiveGate]）。
+     * （[pollReceiveGate]）。受け取ったメッセージは、[route] の経路として受信経路の計測に記録する
+     * （[handlePolledEvent]、§3.2「受信経路の計測」）。
      *
      * 取りに行く前に受信パイプラインを用意し（[preparePipelineForPoll]）、組めなければ例外を投げる。組めないまま
      * 取りに行くと、受信処理へ渡せなかったメッセージの先へカーソルが進むため。例外のときカーソルは動かず、呼び出し側が
      * やり直す。用意が済んだら受信処理の排他（[mutex]）を放してから取りに行き、受け取ったメッセージを渡すときに
      * また取る。その排他を握ったまま呼ばない。
      */
-    suspend fun catchUp(context: Context, trigger: PollTrigger): PollCatchUpResult {
+    suspend fun catchUp(context: Context, trigger: PollTrigger, route: DeliveryRoute): PollCatchUpResult {
         val appContext = context.applicationContext
         when (pollReceiveGate(closed, androidConfigRepository(appContext).load())) {
             PollReceiveGate.Closed -> {
@@ -218,7 +219,7 @@ object PerantaReceive {
             is PollReceiveGate.Open -> Unit
         }
         preparePipelineForPoll(appContext)
-        return pollCatchUp(appContext).catchUp(trigger)
+        return pollCatchUp(appContext).catchUp(trigger) { event -> handlePolledEvent(appContext, event, route) }
     }
 
     /**
@@ -560,6 +561,7 @@ object PerantaReceive {
      * プロセス内で共有する取得（[pollCatchUp]）を返す。初回に作る（§3.2「FCM 経由」）。
      * 取得のたびに最新の設定（ホスト・トークン）で ntfy クライアントを組み、受信 topic も設定から引き直す
      * （[pollReceiveGate]。受信を閉じたあとは null）。カーソルは [SharedPreferencesPollCursorStore] に置く。
+     * 受け取ったメッセージは、取りに行くたびに経路を添えた渡し先（[catchUp]）で受信処理へ渡す。
      */
     private fun pollCatchUp(appContext: Context): PollCatchUp =
         pollCatchUp ?: synchronized(this) {
@@ -569,22 +571,23 @@ object PerantaReceive {
                 },
                 cursorStore = SharedPreferencesPollCursorStore(appContext),
                 receiveTopic = { pollReceiveTopicUnlessClosed(closed, androidConfigRepository(appContext).load()) },
-                handleEvent = { event -> handlePolledEvent(appContext, event) },
+                handleEvent = { event -> handlePolledEvent(appContext, event, DeliveryRoute.FCM) },
             ).also { pollCatchUp = it }
         }
 
     /**
-     * 取りに行って受け取ったイベント 1 件を受信処理へ渡す（[PollCatchUp] の handleEvent）。受信処理の排他の中で行う。
+     * 取りに行って受け取ったイベント 1 件を受信処理へ渡す（[PollCatchUp] の渡し先）。受信処理の排他の中で行う。
      * 受信を閉じたあと・受信設定が足りずパイプラインを組めないときは、渡し終えた扱いにしないよう例外を投げる。
-     * 処理の結果は受信経路の計測として記録する（[recordReceived]、§3.2「受信経路の計測」）。
+     * 処理の結果は、取りに行った経路 [route] とともに受信経路の計測として記録する（[recordReceived]、
+     * §3.2「受信経路の計測」）。
      */
-    private suspend fun handlePolledEvent(appContext: Context, event: NtfyEvent): ReceiveOutcome =
+    private suspend fun handlePolledEvent(appContext: Context, event: NtfyEvent, route: DeliveryRoute): ReceiveOutcome =
         mutex.withLock {
             val config = androidConfigRepository(appContext).load()
             val held = pollDeliveryPipelineLocked(appContext, config)
             val receivedAt = nowEpochMillis()
             held.handleEvent(event)
-                .also { outcome -> recordReceived(appContext, config, DeliveryRoute.FCM, receivedAt, outcome) }
+                .also { outcome -> recordReceived(appContext, config, route, receivedAt, outcome) }
         }
 
     /**

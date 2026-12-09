@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import to.sava.peranta.platform.failureForLog
 import to.sava.peranta.platform.ioDispatcher
 import to.sava.peranta.platform.topicForLog
+import to.sava.peranta.receive.DeliveryRoute
 import to.sava.peranta.receive.FcmWakeRecord
 import to.sava.peranta.receive.PollCatchUpResult
 import to.sava.peranta.receive.PollTrigger
@@ -90,7 +91,7 @@ object PerantaFcm {
         sharedWake ?: synchronized(this) {
             sharedWake ?: PollWake(
                 scope = scope,
-                catchUp = { trigger -> catchUp(appContext, trigger) },
+                catchUp = { trigger -> catchUp(appContext, trigger, DeliveryRoute.FCM) },
                 scheduleRetry = { scheduleCatchUpWork(appContext) },
                 recordWake = { record -> recordWake(appContext, record) },
             ).also { sharedWake = it }
@@ -142,6 +143,8 @@ object PerantaFcm {
     /**
      * FCM（または debug ビルド限定の受け口）に起こされたときに、[trigger] をきっかけに受信 topic を取りに行く
      * （[PollWake.handle]）。[delivery] は FCM の配送の情報で、FCM 以外から起こされたときは null。
+     * 受け取ったメッセージは、どちらから起こされても FCM の経路（[DeliveryRoute.FCM]）として受信経路の計測に記録する
+     * （§3.2「受信経路の計測」）。
      */
     suspend fun handleWake(context: Context, trigger: PollTrigger, delivery: FcmDelivery?) {
         pollWake(context.applicationContext).handle(trigger, delivery)
@@ -164,20 +167,25 @@ object PerantaFcm {
 
     /**
      * [trigger] をきっかけに取りに行く処理を、プロセスの寿命のスコープで始める。呼び出し側が待つのをやめても止めない。
-     * 結果は [catchUp] と同じ。
+     * [route] と結果は [catchUp] と同じ。
      */
-    internal fun startCatchUp(context: Context, trigger: PollTrigger): Deferred<PollCatchUpResult?> {
+    internal fun startCatchUp(
+        context: Context,
+        trigger: PollTrigger,
+        route: DeliveryRoute,
+    ): Deferred<PollCatchUpResult?> {
         val appContext = context.applicationContext
-        return scope.async { catchUp(appContext, trigger) }
+        return scope.async { catchUp(appContext, trigger, route) }
     }
 
     /**
-     * [trigger] をきっかけに取りに行く（[PerantaReceive.catchUp]）。想定外の例外で終わったときはログに残して null を返す。
+     * [trigger] をきっかけに取りに行く（[PerantaReceive.catchUp]）。受け取ったメッセージは [route] の経路として受信経路の
+     * 計測に記録する（§3.2「受信経路の計測」）。想定外の例外で終わったときはログに残して null を返す。
      * 解除すべき topic（[staleTopicAfterCatchUp]）があれば、取得の待ちとは別に解除を始める。
      */
-    private suspend fun catchUp(appContext: Context, trigger: PollTrigger): PollCatchUpResult? {
+    private suspend fun catchUp(appContext: Context, trigger: PollTrigger, route: DeliveryRoute): PollCatchUpResult? {
         val result = try {
-            PerantaReceive.catchUp(appContext, trigger)
+            PerantaReceive.catchUp(appContext, trigger, route)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {

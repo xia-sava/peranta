@@ -24,8 +24,10 @@ data class MillisSpread(val medianMillis: Long, val maxMillis: Long)
 /**
  * 1 つの期間の受信経路の計測の集計（§10.5）。合否は持たない。
  *
- * FCM に起こされた回数は、受け口が起こされた時刻が期間に入るものを数え、debug ビルド限定の受け口から起こしたものは
- * 除く。その回に取りに行ったメッセージは、FCM の経路の受信処理として経路の比較に数える。
+ * FCM に起こされた回数は、受け口が起こされた時刻が期間に入るものを数え、debug ビルド限定の受け口から起こしたものと
+ * 定期取得の回は除く。debug ビルド限定の受け口から起こした回に取りに行ったメッセージは、FCM の経路の受信処理として
+ * 経路の比較に数える。
+ * やり直しの仕事と定期取得で取りに行ったメッセージも、経路の比較では FCM の経路として数える（[comparedRouteOf]）。
  * メッセージの経路の比較は、同じ payload（id と改版）の受信処理をまとめ、先着の時刻が期間に入るものを数える。
  * 先着は新規に処理した（[DeliveryOutcome.PROCESSED]）記録とし、無ければ最も早く受信処理へ渡した記録とする。
  */
@@ -77,11 +79,22 @@ fun deliveryStats(records: List<DeliveryRecord>, now: Long): List<DeliveryStats>
 }
 
 /**
- * 同じ payload の受信処理をまとめたもの。[first] は先着の記録、[routes] は届いた経路、[secondRouteLagMillis] は
- * 先着からもう一方の経路で最初に届くまでの差（両方で届いたときだけ持つ）。
+ * 経路の比較で [route] を数える側。取りに行ったもの（FCM・やり直し・定期取得）は FCM の経路にまとめ、UnifiedPush と
+ * 比べる。
+ */
+private fun comparedRouteOf(route: DeliveryRoute): DeliveryRoute = when (route) {
+    DeliveryRoute.UNIFIED_PUSH -> DeliveryRoute.UNIFIED_PUSH
+    DeliveryRoute.FCM, DeliveryRoute.RETRY, DeliveryRoute.PERIODIC -> DeliveryRoute.FCM
+}
+
+/**
+ * 同じ payload の受信処理をまとめたもの。[first] は先着の記録、[firstRoute] は先着の経路、[routes] は届いた経路、
+ * [secondRouteLagMillis] は先着からもう一方の経路で最初に届くまでの差（両方で届いたときだけ持つ）。経路はどれも
+ * 比較で数える側（[comparedRouteOf]）で持つ。
  */
 private class MessageArrival(
     val first: ReceivedMessageRecord,
+    val firstRoute: DeliveryRoute,
     val routes: Set<DeliveryRoute>,
     val secondRouteLagMillis: Long?,
 )
@@ -95,10 +108,12 @@ private fun messageArrivals(messages: List<ReceivedMessageRecord>): List<Message
             val first = group.filter { it.outcome == DeliveryOutcome.PROCESSED }
                 .minByOrNull { it.receivedAtEpochMillis }
                 ?: group.minBy { it.receivedAtEpochMillis }
+            val firstRoute = comparedRouteOf(first.route)
             MessageArrival(
                 first = first,
-                routes = group.mapTo(HashSet()) { it.route },
-                secondRouteLagMillis = group.filter { it.route != first.route }
+                firstRoute = firstRoute,
+                routes = group.mapTo(HashSet()) { comparedRouteOf(it.route) },
+                secondRouteLagMillis = group.filter { comparedRouteOf(it.route) != firstRoute }
                     .minOfOrNull { it.receivedAtEpochMillis }
                     ?.let { it - first.receivedAtEpochMillis },
             )
@@ -121,7 +136,7 @@ private fun statsOf(
         fcmOnly = arrivals.count { it.routes == setOf(DeliveryRoute.FCM) },
         unifiedPushOnly = arrivals.count { it.routes == setOf(DeliveryRoute.UNIFIED_PUSH) },
         bothRoutes = both.size,
-        fcmFirst = both.count { it.first.route == DeliveryRoute.FCM },
+        fcmFirst = both.count { it.firstRoute == DeliveryRoute.FCM },
         fcmLateLag = both.secondRouteLagsAfter(DeliveryRoute.UNIFIED_PUSH).spreadOrNull(),
         unifiedPushLateLag = both.secondRouteLagsAfter(DeliveryRoute.FCM).spreadOrNull(),
     )
@@ -129,7 +144,7 @@ private fun statsOf(
 
 /** [firstRoute] が先着だったものの、もう一方の経路で届くまでの差。 */
 private fun List<MessageArrival>.secondRouteLagsAfter(firstRoute: DeliveryRoute): List<Long> =
-    filter { it.first.route == firstRoute }.mapNotNull { it.secondRouteLagMillis }
+    filter { it.firstRoute == firstRoute }.mapNotNull { it.secondRouteLagMillis }
 
 /** 起こされるまでの遅れ。元メッセージの時刻が無ければ null。 */
 private fun wakeDelayMillis(wake: FcmWakeRecord): Long? =

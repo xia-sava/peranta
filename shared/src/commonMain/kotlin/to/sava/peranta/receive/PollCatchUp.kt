@@ -146,13 +146,15 @@ sealed interface PollCatchUpResult {
  *
  * 呼び出しは内部の排他で直列化する。FCM の受け口とやり直しの仕組みから同時に呼ばれても、古い取得の結果で
  * カーソルを戻さないため。この排他は取得と待ちの間も握る。[receiveTopic] と [cursorStore] はこの排他の中で
- * 呼ばれる。呼び出し側は [handleEvent] の中でだけ自分の受信の排他を取り、その排他を握ったまま [catchUp]・
- * [initializeCursor]・[clearCursor] を呼ばない（取得の間ずっと受信を止めるうえ、[handleEvent] が同じ排他を
- * 待って止まる）。[handleEvent] の中から [catchUp] などを呼んではならない（この排他は再入できない）。
+ * 呼ばれる。受け取ったイベントの渡し先（[handleEvent]、または [catchUp] に渡したもの）も、この排他の中で呼ばれる。
+ * 呼び出し側は渡し先の中でだけ自分の受信の排他を取り、その排他を握ったまま [catchUp]・[initializeCursor]・
+ * [clearCursor] を呼ばない（取得の間ずっと受信を止めるうえ、渡し先が同じ排他を待って止まる）。渡し先の中から
+ * [catchUp] などを呼んではならない（この排他は再入できない）。
  *
  * @param fetchHistory 受信 topic の履歴を `since` から取得する（[to.sava.peranta.net.NtfyClient.fetchHistory]）。
  * @param receiveTopic 今の受信 topic を返す。未設定なら null。
- * @param handleEvent 受信イベント 1 件を処理する（[ReceivePipeline.handleEvent]）。
+ * @param handleEvent 受信イベント 1 件を処理する（[ReceivePipeline.handleEvent]）。[catchUp] に渡し先を添えなかった
+ *   ときの渡し先。
  * @param now 今の時刻（エポックミリ秒）。カーソルを置くときに UNIX 秒へ直して使う。
  */
 class PollCatchUp(
@@ -169,8 +171,14 @@ class PollCatchUp(
     /** 受信処理へ渡し終えた ntfy のメッセージ id。古いものから並ぶ。[mutex] の中でだけ触る。 */
     private val deliveredIds = LinkedHashSet<String>()
 
-    /** [trigger] をきっかけに受信 topic のメッセージを取りに行き、受信処理へ渡す。 */
-    suspend fun catchUp(trigger: PollTrigger): PollCatchUpResult = mutex.withLock { catchUpLocked(trigger) }
+    /**
+     * [trigger] をきっかけに受信 topic のメッセージを取りに行き、受信処理へ渡す。受け取ったイベントは 1 件ずつ
+     * [handle] へ渡す。既定はコンストラクタの [handleEvent]。
+     */
+    suspend fun catchUp(
+        trigger: PollTrigger,
+        handle: suspend (NtfyEvent) -> ReceiveOutcome = handleEvent,
+    ): PollCatchUpResult = mutex.withLock { catchUpLocked(trigger, handle) }
 
     /**
      * 受信 topic の購読を始めた時点として、今の時刻をカーソルに置く。今の受信 topic のカーソルが既にあれば、
@@ -194,7 +202,10 @@ class PollCatchUp(
         mutex.withLock { cursorStore.clear() }
     }
 
-    private suspend fun catchUpLocked(trigger: PollTrigger): PollCatchUpResult {
+    private suspend fun catchUpLocked(
+        trigger: PollTrigger,
+        handle: suspend (NtfyEvent) -> ReceiveOutcome,
+    ): PollCatchUpResult {
         val topic = receiveTopic() ?: run {
             log.i { "poll skipped: receive topic not configured" }
             return PollCatchUpResult.NotConfigured
@@ -225,7 +236,9 @@ class PollCatchUp(
 
         val fetched = fetchFrom(topic, start, cursor, triggerTime, refetchFor) ?: return PollCatchUpResult.FetchFailed
         // 渡し終えたかは 1 件ずつ渡す直前に確かめる（直前に渡した id も既知になる）。
-        val results = fetched.events.mapNotNull { event -> if (event.id in deliveredIds) null else handleOne(event) }
+        val results = fetched.events.mapNotNull { event ->
+            if (event.id in deliveredIds) null else handleOne(event, handle)
+        }
         val remaining = cursor.takeUnless { fetched.cursorRejected }
         val next = fetched.events.lastOrNull { it.id.isNotBlank() }?.let { PollCursor.AfterMessage(topic, it.id) }
             ?: fetched.position.takeIf { it is PollCursor.FromTime && it != remaining }
@@ -356,10 +369,13 @@ class PollCatchUp(
         return first.filter { it.id.isNotBlank() && it.id !in secondIds } + second
     }
 
-    /** [event] を受信処理へ渡し、渡し終えたら id を覚える。失敗したらログに残し、失敗として返す（id は覚えない）。 */
-    private suspend fun handleOne(event: NtfyEvent): PolledEventResult =
+    /**
+     * [event] を [handle] で受信処理へ渡し、渡し終えたら id を覚える。失敗したらログに残し、失敗として返す
+     * （id は覚えない）。
+     */
+    private suspend fun handleOne(event: NtfyEvent, handle: suspend (NtfyEvent) -> ReceiveOutcome): PolledEventResult =
         try {
-            PolledEventResult.Handled(event.id, handleEvent(event)).also { rememberDelivered(event.id) }
+            PolledEventResult.Handled(event.id, handle(event)).also { rememberDelivered(event.id) }
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {

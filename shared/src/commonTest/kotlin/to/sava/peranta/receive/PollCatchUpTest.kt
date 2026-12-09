@@ -608,6 +608,55 @@ class PollCatchUpTest {
         assertEquals(listOf(PolledEventResult.Handled(m1, outcome)), assertIs<PollCatchUpResult.Fetched>(result).events)
     }
 
+    /** 呼び出しに渡し先を添えれば、受け取ったイベントはすべてその渡し先へ順に渡り、コンストラクタの渡し先は呼ばれない。 */
+    @Test
+    fun perCallHandlerReplacesDefaultHandler() = runTest {
+        val ntfy = FakeNtfyClient().apply { respondHistory { events(m1, m2) } }
+        val cursors = FakePollCursorStore(afterMessage(m0))
+        val perCallOutcome = ReceiveOutcome.Unreadable(ErrorKind.DECRYPTION)
+        val handledPerCall = mutableListOf<String>()
+        val handledByDefault = mutableListOf<String>()
+
+        val result = catchUp(ntfy, cursors, handleEvent = { handledByDefault.add(it.id); outcome })
+            .catchUp(PollTrigger(topic = topic)) { event ->
+                handledPerCall.add(event.id)
+                perCallOutcome
+            }
+
+        assertEquals(listOf(m1, m2), handledPerCall)
+        assertTrue(handledByDefault.isEmpty(), "default handler was called: $handledByDefault")
+        assertEquals(
+            listOf(PolledEventResult.Handled(m1, perCallOutcome), PolledEventResult.Handled(m2, perCallOutcome)),
+            assertIs<PollCatchUpResult.Fetched>(result).events,
+        )
+        assertEquals(afterMessage(m2), cursors.cursor)
+    }
+
+    /** 渡し先はその呼び出しだけに効き、渡し先を添えない次の呼び出しはコンストラクタの渡し先へ渡す。 */
+    @Test
+    fun perCallHandlerAppliesOnlyToThatCall() = runTest {
+        val ntfy = FakeNtfyClient().apply {
+            respondHistory { events(m1) }
+            respondHistory { events(m2) }
+        }
+        val handledPerCall = mutableListOf<String>()
+        val handledByDefault = mutableListOf<String>()
+        val poll = catchUp(
+            ntfy,
+            FakePollCursorStore(afterMessage(m0)),
+            handleEvent = { handledByDefault.add(it.id); outcome },
+        )
+
+        poll.catchUp(PollTrigger(topic = topic)) { event ->
+            handledPerCall.add(event.id)
+            outcome
+        }
+        poll.catchUp(PollTrigger(topic = topic))
+
+        assertEquals(listOf(m1), handledPerCall)
+        assertEquals(listOf(m2), handledByDefault)
+    }
+
     // --- 取り直し ---
 
     /**
