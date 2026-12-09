@@ -33,6 +33,7 @@ import to.sava.peranta.model.revisionOrZero
 import to.sava.peranta.model.truncateToUtf8Bytes
 import to.sava.peranta.net.NtfyClient
 import to.sava.peranta.net.NtfyEvent
+import to.sava.peranta.net.isNtfyTopicName
 import to.sava.peranta.platform.failureForLog
 import to.sava.peranta.platform.topicForLog
 import to.sava.peranta.send.COMMAND_ACK_TIMEOUT_MILLIS
@@ -55,9 +56,6 @@ private const val UNSUPPORTED_ENVELOPE_VERSION_MESSAGE =
 
 /** コマンドの実行に失敗し、実行側が理由を持たないときの文言。 */
 private const val COMMAND_FAILED_MESSAGE = "コマンドの実行に失敗しました"
-
-/** ntfy の topic 名の規則。コマンドへの応答の送り先（§3.4）がこれに合うかを確かめる。 */
-private val NTFY_TOPIC_NAME = Regex("^[-_A-Za-z0-9]{1,64}$")
 
 /**
  * 重複排除で記憶する payload.id の上限。剪定上限と揃える。
@@ -345,7 +343,7 @@ class ReceivePipeline(
         val topic = command.ackTopic ?: return
         if (command.ackBy != deviceId) return
         val acknowledger = commandAcknowledger ?: return
-        if (!NTFY_TOPIC_NAME.matches(topic)) {
+        if (!isNtfyTopicName(topic)) {
             log.w { "ignoring ack request with malformed topic id=${command.id}" }
             return
         }

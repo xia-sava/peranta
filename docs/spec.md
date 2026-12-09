@@ -1204,6 +1204,13 @@ peranta-blob-{random}          # 画像/ファイル転送の暗号化 blob 置�
   払い出すエンドポイントは `?up=1` 付きで、これを付けて publish すると ntfy は UnifiedPush の配送として扱い、
   FCM へ流さない。
 - `{random}` は推測困難な長いランダム文字列。
+- 自分で採番する受信 topic（`peranta-dev-…`）は、ntfy の topic 名の規則 `^[-_A-Za-z0-9]{1,64}$` に合う名前だけを
+  作る。この規則に合う名前は FCM の topic 名の規則にも合う。
+  - `{name}` は端末名から次の順に作る。小文字にし、`a-z0-9` 以外の文字の連なりを `-` 1 つにし、先頭 24 文字に
+    切り、両端の `-` を落とす。空になれば `device` にする。日本語だけの端末名は `device` になる。
+  - `{random}` は 16 文字の英小文字と数字。
+  - `{name}` を持たない `peranta-dev-{random}` の形も採番できる。
+  - 保存済みの受信 topic が上の規則に合わないときは、採番し直して保存する。規則に合う保存値は変えない。
 - 認証はトークン + `auth-default-access: deny-all`（§9）。トピック名の秘匿だけに頼らない。
 - 配送 topic も control topic も、メッセージは `cache-duration`（§9）のあいだサーバに残る。control topic は
   この保持でロスターを永続化する。

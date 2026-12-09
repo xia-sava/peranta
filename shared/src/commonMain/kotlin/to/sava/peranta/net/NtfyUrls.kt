@@ -12,3 +12,9 @@ fun PerantaConfig.httpBaseUrl(): String {
     val authority = port?.let { "$host:$it" } ?: host
     return "$scheme://$authority"
 }
+
+/** ntfy の topic 名の規則。FCM の topic 名の規則にも合う（§8）。 */
+private val NTFY_TOPIC_NAME = Regex("^[-_A-Za-z0-9]{1,64}$")
+
+/** [value] が ntfy の topic 名の規則（英数字・`-`・`_` の 1〜64 文字）に合うか。 */
+fun isNtfyTopicName(value: String): Boolean = NTFY_TOPIC_NAME.matches(value)

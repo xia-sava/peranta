@@ -9,6 +9,7 @@ import to.sava.peranta.filter.FilterMode
 import to.sava.peranta.filter.FilterRule
 import to.sava.peranta.filter.decodeFilterRules
 import to.sava.peranta.filter.encodeFilterRules
+import to.sava.peranta.net.isNtfyTopicName
 import kotlin.uuid.Uuid
 
 /**
@@ -182,12 +183,12 @@ class ConfigRepository(
             ?: emptyList()
 
     /**
-     * 自分の受信 topic を返す。未設定なら端末名から生成して永続化する。
+     * 自分の受信 topic を返す。未設定、または保存値が ntfy の topic 名の規則（[isNtfyTopicName]）に
+     * 合わないときは、端末名から生成して永続化する（§8）。規則に合う保存値は変えない。
      */
     fun ensureReceiveTopic(deviceName: String): String =
-        settings.getStringOrNull(KEY_RECEIVE_TOPIC) ?: generateReceiveTopic(deviceName).also {
-            settings.putString(KEY_RECEIVE_TOPIC, it)
-        }
+        settings.getStringOrNull(KEY_RECEIVE_TOPIC)?.takeIf(::isNtfyTopicName)
+            ?: generateReceiveTopic(deviceName).also { settings.putString(KEY_RECEIVE_TOPIC, it) }
 
     /**
      * この端末の安定 ID を返す。未設定なら生成して永続化する。
@@ -289,15 +290,28 @@ private fun randomTopicSuffix(): String = buildString {
     }
 }
 
-/** Desktop 受信端末のエンドポイント topic を採番する（§8）。 */
-fun generateReceiveTopic(deviceName: String): String {
-    val safeName = deviceName.lowercase()
-        .map { if (it.isLetterOrDigit()) it else '-' }
-        .joinToString("")
+private const val DEVICE_NAME_PART_MAX_LENGTH = 24
+private const val FALLBACK_DEVICE_NAME_PART = "device"
+private val NON_TOPIC_NAME_CHARS = Regex("[^a-z0-9]+")
+
+/**
+ * 端末名から topic 名に使う名前部を作る（§8）。小文字にし、`a-z0-9` 以外の連なりを `-` 1 つにして
+ * [DEVICE_NAME_PART_MAX_LENGTH] 文字に切り、両端の `-` を落とす。空になれば [FALLBACK_DEVICE_NAME_PART]。
+ */
+private fun topicNamePartOf(deviceName: String): String =
+    deviceName.lowercase()
+        .replace(NON_TOPIC_NAME_CHARS, "-")
+        .take(DEVICE_NAME_PART_MAX_LENGTH)
         .trim('-')
-        .ifEmpty { "device" }
-    return "peranta-dev-$safeName-${randomTopicSuffix()}"
-}
+        .ifEmpty { FALLBACK_DEVICE_NAME_PART }
+
+/**
+ * 受信端末のエンドポイント topic を採番する（§8）。結果は [isNtfyTopicName] を満たす。
+ * [deviceName] があれば `peranta-dev-{name}-{random}`、null なら名前部を持たない `peranta-dev-{random}` にする。
+ */
+fun generateReceiveTopic(deviceName: String? = null): String =
+    listOfNotNull("peranta-dev", deviceName?.let(::topicNamePartOf), randomTopicSuffix())
+        .joinToString("-")
 
 /** 全端末共有の control topic を採番する（§8）。 */
 fun generateControlTopic(): String = "peranta-control-${randomTopicSuffix()}"

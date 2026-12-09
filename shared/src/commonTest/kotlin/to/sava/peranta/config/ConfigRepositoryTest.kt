@@ -11,6 +11,7 @@ import to.sava.peranta.filter.FilterRule
 import to.sava.peranta.filter.RuleAction
 import to.sava.peranta.filter.mutePackage
 import to.sava.peranta.model.Priority
+import to.sava.peranta.net.isNtfyTopicName
 import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -18,6 +19,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+
+/** topic 名の乱数部の長さ（§8）。 */
+private const val RANDOM_SUFFIX_LENGTH_FOR_TEST = 16
 
 class ConfigRepositoryTest {
 
@@ -180,6 +184,88 @@ class ConfigRepositoryTest {
         val first = repo.ensureReceiveTopic("My Desk")
         assertTrue(first.startsWith("peranta-dev-my-desk-"), first)
         assertEquals(first, repo.ensureReceiveTopic("My Desk"))
+    }
+
+    /** topic 名の規則に合う保存値は ensureReceiveTopic が変えず、設定にもそのまま残る（§8）。 */
+    @Test
+    fun ensureReceiveTopicKeepsStoredTopicThatMatchesRule() {
+        val settings = MapSettings()
+        val repo = ConfigRepository(settings, SettingsSecretStore(settings))
+        val stored = "peranta-dev-desk_01-abcdefghijklmnop"
+        settings.putString(ConfigRepository.KEY_RECEIVE_TOPIC, stored)
+
+        assertEquals(stored, repo.ensureReceiveTopic("Other"))
+        assertEquals(stored, settings.getString(ConfigRepository.KEY_RECEIVE_TOPIC, ""))
+    }
+
+    /** topic 名の規則に合わない保存値（日本語・長すぎる値）は採番し直して保存する（§8）。 */
+    @Test
+    fun ensureReceiveTopicRegeneratesStoredTopicThatViolatesRule() {
+        listOf("peranta-dev-机-abcdefghijklmnop", "a".repeat(65)).forEach { stored ->
+            val settings = MapSettings()
+            val repo = ConfigRepository(settings, SettingsSecretStore(settings))
+            settings.putString(ConfigRepository.KEY_RECEIVE_TOPIC, stored)
+
+            val regenerated = repo.ensureReceiveTopic("My Desk")
+
+            assertTrue(regenerated.startsWith("peranta-dev-my-desk-"), regenerated)
+            assertTrue(isNtfyTopicName(regenerated), regenerated)
+            assertEquals(regenerated, settings.getString(ConfigRepository.KEY_RECEIVE_TOPIC, ""))
+        }
+    }
+
+    /**
+     * generateReceiveTopic は端末名がどんな文字でも ntfy の topic 名の規則に合い、64 文字以内で、
+     * 名前部は期待どおりに作られる（§8）。
+     */
+    @Test
+    fun generateReceiveTopicBuildsNamePartFromDeviceName() {
+        val cases = mapOf(
+            "My Desk" to "my-desk",
+            "日本語の端末" to "device",
+            "Pixel 8 (work)!" to "pixel-8-work",
+            "a!!__??b" to "a-b",
+            "---" to "device",
+            "x".repeat(24) + "!" to "x".repeat(24),
+            // 24 文字で切った位置が `-` のとき、端に `-` を残さない。
+            "a".repeat(23) + " bbb" to "a".repeat(23),
+            "a".repeat(100) to "a".repeat(24),
+        )
+        cases.forEach { (deviceName, expectedNamePart) ->
+            val topic = generateReceiveTopic(deviceName)
+
+            assertTrue(isNtfyTopicName(topic), topic)
+            assertTrue(topic.length <= 64, topic)
+            assertTrue(topic.startsWith("peranta-dev-$expectedNamePart-"), "$deviceName -> $topic")
+            assertEquals(
+                "peranta-dev-$expectedNamePart-".length + RANDOM_SUFFIX_LENGTH_FOR_TEST,
+                topic.length,
+                "$deviceName -> $topic",
+            )
+        }
+    }
+
+    /** 端末名が null なら名前部を持たず、`peranta-dev-` の直後に乱数 16 文字が続く（§8）。 */
+    @Test
+    fun generateReceiveTopicWithoutDeviceNameHasNoNamePart() {
+        val topic = generateReceiveTopic()
+
+        assertTrue(topic.startsWith("peranta-dev-"), topic)
+        assertTrue(isNtfyTopicName(topic), topic)
+        val suffix = topic.removePrefix("peranta-dev-")
+        assertEquals(RANDOM_SUFFIX_LENGTH_FOR_TEST, suffix.length, topic)
+        assertTrue(suffix.all { it in 'a'..'z' || it in '0'..'9' }, topic)
+    }
+
+    /** isNtfyTopicName は英数字・`-`・`_` の 1〜64 文字だけを通す（§8）。 */
+    @Test
+    fun isNtfyTopicNameAcceptsOnlyRuleConformingNames() {
+        listOf("a", "a".repeat(64), "peranta-dev_01-AZ").forEach {
+            assertTrue(isNtfyTopicName(it), it)
+        }
+        listOf("", "a".repeat(65), "a.b", "a~b", "a b", "日本語", "a/b", "a\n").forEach {
+            assertFalse(isNtfyTopicName(it), it)
+        }
     }
 
     /** 送信ロール関連の項目（モード・配送先・ルール・フラグ）も往復する。 */

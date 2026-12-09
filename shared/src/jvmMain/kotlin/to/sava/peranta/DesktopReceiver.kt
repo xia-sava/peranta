@@ -48,6 +48,7 @@ import to.sava.peranta.net.KtorNtfyClient
 import to.sava.peranta.net.SelfTestProbe
 import to.sava.peranta.net.SelfTestStatus
 import to.sava.peranta.net.createNtfyHttpClient
+import to.sava.peranta.net.isNtfyTopicName
 import to.sava.peranta.pairing.SettingsController
 import to.sava.peranta.platform.JvmPaths
 import to.sava.peranta.platform.ioDispatcher
@@ -101,7 +102,7 @@ private fun enrichConfig(repository: ConfigRepository, devMode: Boolean): Perant
     val config = if (devMode) repository.load().withDevOverrides() else repository.load()
     val deviceName = config.deviceName ?: return config
     val deviceId = repository.ensureDeviceId()
-    val topic = config.receiveTopic ?: repository.ensureReceiveTopic(deviceName)
+    val topic = config.receiveTopic?.takeIf(::isNtfyTopicName) ?: repository.ensureReceiveTopic(deviceName)
     return config.copy(deviceId = deviceId, receiveTopic = topic)
 }
 
