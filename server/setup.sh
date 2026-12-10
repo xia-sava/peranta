@@ -100,7 +100,7 @@ cat <<MESSAGE
   docker compose exec ntfy ntfy access peranta "up*" rw
   docker compose exec ntfy ntfy token add peranta
 
-up* は UnifiedPush 用です（ntfy アプリが払い出す upXXXX トピックの購読に要ります）。
+up* は、v0.9.0 以前から更新した Android の受信 topic（up…）のためです。
 パスワードは 32 文字以上のランダム文字列にしてください。ユーザー名 peranta は公開の固定文字列で、
 ntfy はトークンとは別にパスワードでも認証を通すためです。
 ACL は上の peranta-* と up* の 2 つだけにしてください（匿名の書き込み許可については README.md 参照）。

@@ -97,7 +97,7 @@ docker compose exec -e NTFY_PASSWORD=<pw> ntfy ntfy user add peranta
 
 # ACL: Peranta が使うトピックへの読み書きを許可する
 docker compose exec ntfy ntfy access peranta "peranta-*" rw
-# UnifiedPush 用。ntfy アプリが払い出す upXXXX トピックの購読/配送に必要
+# v0.9.0 以前から更新した Android の受信 topic（up…）のため
 docker compose exec ntfy ntfy access peranta "up*" rw
 
 # アクセストークン発行（Peranta の接続設定に使う）
@@ -108,9 +108,10 @@ docker compose exec ntfy ntfy token add peranta
 書かれた公開の値で、ntfy はトークンとは別にパスワードでも認証を通す。したがってパスワードの強度が
 そのまま防壁の強度になり、破られると上の ACL がそのまま渡る。
 
-**ACL は上の `peranta-*` と `up*` の 2 つだけとする。** とくに匿名（`*`）への書き込み許可は、
-`auth-default-access: deny-all` の前提を崩し、ドメイン名を知るだけの第三者が添付枠を埋められる状態を作る
-（他の UnifiedPush 対応アプリを併用したい場合の扱いは [`../docs/setup.md`](../docs/setup.md) を参照）。
+**ACL は上の `peranta-*` と `up*` の 2 つだけとする。** `up*` は、v0.9.0 以前から更新した Android の
+受信 topic（`up…`）のために残す。その端末はサーバを移しても同じ topic を持ち続ける。新しく参加する端末は使わない。
+とくに匿名（`*`）への書き込み許可は、`auth-default-access: deny-all` の前提を崩し、ドメイン名を知るだけの
+第三者が添付枠を埋められる状態を作る。
 
 `auth-default-access: deny-all` なので、トピックの購読と publish はトークンなしには通らない。
 ただし**添付は例外で、URL を知っていれば認証なしに取得できる**（ntfy の仕様）。Peranta は
@@ -128,7 +129,8 @@ docker compose exec ntfy ntfy token add peranta
 ntfy は Firebase Cloud Messaging（FCM）のサービスアカウント鍵を渡すと、publish のたびに同じ名前の
 FCM topic へメッセージを送る。`auth-default-access: deny-all` なので、このメッセージに本文は載らない。
 載るのは topic 名・メッセージ id・時刻・優先度だけの `poll_request` で、本文は受け手が ntfy から取りに行く。
-鍵を渡さなければ ntfy は FCM を使わずに動く。開発用の `compose.dev.yaml` も同じ書き方で鍵を受け取れ、
+Android はこの `poll_request` で起こされる。
+鍵を渡さなければ ntfy は FCM を使わずに動き、Android は約 15 分おきの定期取得だけで受信する（通知が遅れる）。開発用の `compose.dev.yaml` も同じ書き方で鍵を受け取れ、
 指定しなければ鍵を必要としない。
 
 **FCM へのメッセージは Android 宛に限らず、すべての topic の publish について送られる。** Google には

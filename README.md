@@ -14,7 +14,7 @@ Kotlin Multiplatform + Compose Multiplatform で Android と Windows Desktop を
 
 ## 特徴
 
-- **中継は自分の ntfy サーバだけ**。Android を起こすのに FCM も使うが、Google に渡るのは本文を持たない
+- **中継は自分の ntfy サーバだけ**。Android を起こすのに FCM を使うが、Google に渡るのは本文を持たない
   メッセージだけで、本文は起こされた端末が自分のサーバから取りに行く
 - **E2E 暗号化が必須**（AES-GCM 256bit）。サーバに置かれるのは暗号文だけで、鍵は端末しか持たない
 - **受信側から操作できる**。PC のトーストから「通知を消す」「返信する」「通知のアクションを実行する」が
@@ -35,17 +35,16 @@ flowchart LR
 
     Phone -- "E2E 暗号化して publish" --> Server
     Server -- "WebSocket" --> PC
-    Server -- "UnifiedPush" --> Tablet
     Server -- "poll_request（本文なし）" --> FCM
     FCM -- "起こす" --> Tablet
-    Tablet -- "取りに行く" --> Server
+    Tablet -- "取りに行く（約 15 分おきにも）" --> Server
     PC -. "消す・返信する" .-> Server
     Server -. "スマホの元通知へ反映" .-> Phone
 ```
 
 端末どうしは直接つながらず、すべて自分の ntfy サーバを介する。サーバは暗号文を素通しするだけで、
-本文を復号する鍵を持たない。Android は ntfy アプリ（UnifiedPush）から届くのに加え、FCM で
-起こされて自分のサーバへ取りに行く。FCM には本文を流さない。
+本文を復号する鍵を持たない。Android は FCM で起こされて自分のサーバへ取りに行き、
+約 15 分おきの定期取得でも取りに行く。FCM には本文を流さない。
 
 ## 動作環境
 
@@ -55,10 +54,11 @@ flowchart LR
 | 受信 | Windows 10/11、または Android 11 以降 |
 | サーバ | Docker の動く Linux 1 台 + ドメイン |
 
-Android での受信には UnifiedPush ディストリビュータとして
-[ntfy アプリ](https://f-droid.org/packages/io.heckel.ntfy/) が必要（受信に使う topic も ntfy アプリが払い出す）。
-Google Play 開発者サービスのある端末では、あわせて FCM でも起こされる。FCM で起こすには、サーバの ntfy に
-FCM のサービスアカウント鍵を渡す（[`server/README.md`](server/README.md) の「FCM で Android を起こす」）。
+Android での受信は FCM で起こされて取りに行く形で動く。ntfy アプリは要らない。FCM で起こすには、
+サーバの ntfy に FCM のサービスアカウント鍵を渡す
+（[`server/README.md`](server/README.md) の「FCM で Android を起こす」）。
+Google Play 開発者サービスの無い端末と、鍵を持たないサーバでは、約 15 分おきの定期取得だけで受信するため、
+通知が遅れる。省電力の状態によっては、さらに遅れる。
 
 ## インストール
 
@@ -102,7 +102,7 @@ Play ストアには出していないため、Android では初回インスト�
 - **レート制限**。通知の多い端末では無料枠の上限に達しうる
 - **メタデータは残る**。本文は読めなくとも、いつどれだけ通知が流れたかはサーバ側に見える
 - **FCM では起こされない**。ntfy.sh が送る FCM は ntfy.sh 自身の Firebase プロジェクト宛てで、Peranta には届かない。
-  Android の受信は ntfy アプリ（UnifiedPush）経由だけになる
+  Android は定期取得だけで受信する（通知が遅れる）
 
 試すには手軽なので、まず動かしてみて、常用するなら自前サーバへ移すのがよい。
 ホスト名を変えるだけで移行できる（共有鍵とトピック名は QR で配り直す）。
