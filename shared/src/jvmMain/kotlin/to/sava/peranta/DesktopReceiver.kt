@@ -108,7 +108,7 @@ private fun enrichConfig(repository: ConfigRepository, devMode: Boolean): Perant
 
 /**
  * Desktop 用の [ConfigRepository] を生成する。
- * 配布物（devMode 偽）では TLS を常に有効へ強制し、devMode では保存値（既定は無効）を尊重する（§16）。
+ * 配布物（devMode 偽）では TLS を常に有効へ強制し、devMode では保存値（既定は有効）を尊重する（§16）。
  */
 private fun desktopConfigRepository(settings: Settings, devMode: Boolean): ConfigRepository =
     ConfigRepository(settings, forceTls = !devMode)
