@@ -125,7 +125,7 @@ object WizardFlow {
 
     /**
      * 受信・表示に要する能力別ページ。通知表示権限は転送の可否を問わず出す（送信端末もエラー通知・
-     * 受信通知を表示するため）。受信手順は UnifiedPush 経由の端末のみで、転送するなら逆方向チャネルの
+     * 受信通知を表示するため）。受信手順は受信のセットアップを持つ端末のみで、転送するなら逆方向チャネルの
      * 1 ページ集約、しないなら 1 手順 1 ページに展開する。
      */
     private fun receiveDisplayPages(caps: PlatformCapabilities, answers: WizardAnswers): List<WizardPage> =
@@ -133,7 +133,7 @@ object WizardFlow {
             if (caps.requiresPostNotificationsPermission) {
                 add(WizardPage(PAGE_PERM_POST_NOTIFICATIONS, "通知の表示", itemIds = listOf(ITEM_POST_NOTIFICATIONS)))
             }
-            if (caps.usesUnifiedPush) {
+            if (caps.hasReceiveSetup) {
                 when (answers.forward) {
                     true -> add(
                         WizardPage(
@@ -151,15 +151,16 @@ object WizardFlow {
         }
 
     /**
-     * 受信手順（ntfy 導入〜受信テスト）を 1 手順 1 ページで展開する。
-     * 省電力除外・受信テストは飛ばせる（サーバ ACL 不足で完走不能になるのを防ぐため）。
+     * 受信手順（FCM の購読・受信テスト）を 1 手順 1 ページで展開する。
+     * 受信テストだけは飛ばせる（サーバ ACL や FCM の鍵の不足、Google Play 開発者サービスの無い端末で
+     * 完走不能になるのを防ぐため）。
      */
     private fun receiveStepPages(): List<WizardPage> =
         ReceiveSetupSteps.orderedIds.map { id ->
             WizardPage(
                 id = id,
                 title = ReceiveSetupSteps.titleOf(id),
-                skippable = id == ReceiveSetupSteps.NTFY_BATTERY_ID || id == ReceiveSetupSteps.SELF_TEST_ID,
+                skippable = id == ReceiveSetupSteps.SELF_TEST_ID,
                 itemIds = listOf(id),
             )
         }
@@ -192,19 +193,16 @@ object WizardFlow {
         }
 
     /**
-     * ntfy アプリ側の設定を直接検査できず、後続の手順の結果でしか裏を取れない項目。
-     * ntfy サーバ設定はエンドポイント払い出し前、認証情報は受信テスト合格前が該当し、
-     * どちらも [SetupStatus.UNKNOWN] にしかならないため、未確認のままページ通過を許す。
+     * 未確認（[SetupStatus.UNKNOWN]）のままページ通過を許す項目。FCM の購読は、購読を依頼して終わりを待つ間と、
+     * Google Play 開発者サービスの無い端末で未確認になる。前者は利用者の操作を要さず、後者は利用者には直せないため、
+     * 止めると受信テストへ辿り着けなくなる。
      */
-    private val INDIRECTLY_VERIFIED_ITEM_IDS: Set<String> = setOf(
-        ReceiveSetupSteps.SERVER_CONFIG_ID,
-        ReceiveSetupSteps.NTFY_CREDENTIALS_ID,
-    )
+    private val PASSABLE_WHILE_UNKNOWN_ITEM_IDS: Set<String> = setOf(ReceiveSetupSteps.FCM_ID)
 
     /** 項目 1 件が完了ページ通過条件を満たすか。既定は [SetupStatus.DONE]。 */
     private fun itemPasses(item: SetupItemUi): Boolean =
         item.status == SetupStatus.DONE ||
-            (item.id in INDIRECTLY_VERIFIED_ITEM_IDS && item.status == SetupStatus.UNKNOWN)
+            (item.id in PASSABLE_WHILE_UNKNOWN_ITEM_IDS && item.status == SetupStatus.UNKNOWN)
 
     /** [pages] のうち最初の未完了ページ。全て完了なら null（実際には完了ページが常に未完了のため着地点になる）。 */
     fun firstIncompletePage(

@@ -55,7 +55,6 @@ import to.sava.peranta.android.AndroidAttachmentReceive
 import to.sava.peranta.android.AndroidHealthChecker
 import to.sava.peranta.android.AndroidInstalledAppsProvider
 import to.sava.peranta.android.AndroidReceiveSetupProvider
-import to.sava.peranta.android.AndroidSetupProbe
 import to.sava.peranta.android.AndroidWizardSetupProvider
 import to.sava.peranta.android.AttachmentTransferService
 import to.sava.peranta.android.CompanionAssociation
@@ -320,10 +319,9 @@ class MainActivity : ComponentActivity() {
 
         val receiveSetupProvider = AndroidReceiveSetupProvider(this)
         val wizardSetupProvider = AndroidWizardSetupProvider(this, ::requestCompanionAssociation)
-        // 受信のセットアップは受信ロールの設定が揃うか、UnifiedPush 登録済みのとき使えるようにする。
-        // 登録済みなら config が欠けても修復の作業台へ戻れるようにする。入口は設定画面のセットアップ状況の受信経路の行。
-        val receiveSetupAvailable =
-            config.isReadyForUnifiedPushReceive || AndroidSetupProbe(this).unifiedPushRegistered()
+        // 受信のセットアップは、受信したものを復号して表示できる設定（端末名・共有鍵・keyId）が揃った端末で使えるようにする。
+        // 入口は設定画面のセットアップ状況の受信経路の行。
+        val receiveSetupAvailable = config.isReadyForUnifiedPushReceive
         val sharedFiles = extractSharedFiles(intent)
         val sharedFileNames = sharedFiles.map { sharedStreamDisplayName(it) }
         val sharedText = extractSharedText(intent)
@@ -367,7 +365,8 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            // 動作チェックの UnifiedPush 系項目は受信のセットアップ画面へ誘導する。onOpen で診断からその画面へ移す。
+            // 動作チェックの受信のセットアップの項目（FCM の購読・受信テスト）は受信のセットアップ画面へ誘導する。
+            // onOpen で診断からその画面へ移す。
             val healthChecker = remember {
                 AndroidHealthChecker(
                     context = this@MainActivity,

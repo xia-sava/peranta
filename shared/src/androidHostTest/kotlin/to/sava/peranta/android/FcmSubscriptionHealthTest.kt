@@ -1,5 +1,6 @@
 package to.sava.peranta.android
 
+import to.sava.peranta.ui.setup.FcmSetupState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -8,17 +9,21 @@ import kotlin.test.assertTrue
 
 /**
  * 受信経路の計測に出す FCM の購読の区切り（[fcmSubscriptionSection]、§10.5）の組み立てと、購読の記録の照合
- * （[fcmRecordCheckOf]）を検証する。合否は付けず、状態だけを並べる。
+ * （[fcmRecordCheckOf]）、受信のセットアップの手順「FCM の購読」の状態（[fcmSetupStateOf]、§10.6）を検証する。
  */
 class FcmSubscriptionHealthTest {
 
     private val desired = "upCurrent0001"
 
-    /** 登録し直すと購読をやり直す旨の文に含まれる手順名。 */
-    private val resubscribeMarker = "UnifiedPush の登録"
+    /** 受信のセットアップで購読をやり直せる旨の文。 */
+    private val resubscribeGuidance = "受信のセットアップ 手順1「FCM の購読」で購読をやり直せます。"
 
     private fun section(record: FcmRecordCheck, autoInit: Boolean? = true) =
         assertNotNull(fcmSubscriptionSection(FcmSubscriptionStatus.Expected(record, autoInit)))
+
+    /** 突き合わせの進行（1 つ目）と依頼中の購読（2 つ目）の全組み合わせ。 */
+    private val progressCombinations: List<Pair<Boolean, Boolean>> =
+        listOf(false, true).flatMap { syncRunning -> listOf(false, true).map { awaiting -> syncRunning to awaiting } }
 
     /** 購読すべき topic が無い（取りに行ける設定が揃っていない）端末では、区切りを作らない（計測の表示も出さない）。 */
     @Test
@@ -77,16 +82,79 @@ class FcmSubscriptionHealthTest {
         }
     }
 
-    /** 記録が無い・別の topic を指すときだけ、受信のセットアップで登録し直すと購読をやり直す旨を添える。 */
+    /** 記録が無い・別の topic を指すときだけ、受信のセットアップの手順1「FCM の購読」で購読をやり直せる旨を添える。 */
     @Test
     fun resubscribeGuidanceOnlyForAbsentOrDifferentRecord() {
         FcmRecordCheck.entries.forEach { record ->
-            val guided = section(record).lines.any { it.contains(resubscribeMarker) }
+            val guided = resubscribeGuidance in section(record).lines
             val expected = record == FcmRecordCheck.ABSENT || record == FcmRecordCheck.DIFFERS
 
             assertEquals(expected, guided, "record=$record")
         }
     }
+
+    /** 取りに行ける設定が無い端末と、Google Play 開発者サービスが無い端末は、進み具合に依らずその状態になる。 */
+    @Test
+    fun setupStateForUnconfiguredAndUnavailableIgnoresProgress() {
+        progressCombinations.forEach { (syncRunning, awaiting) ->
+            assertEquals(
+                FcmSetupState.NOT_CONFIGURED,
+                fcmSetupStateOf(FcmSubscriptionStatus.NotConfigured, syncRunning, awaiting),
+                "syncRunning=$syncRunning awaiting=$awaiting",
+            )
+            assertEquals(
+                FcmSetupState.NO_PLAY_SERVICES,
+                fcmSetupStateOf(FcmSubscriptionStatus.Unavailable, syncRunning, awaiting),
+                "syncRunning=$syncRunning awaiting=$awaiting",
+            )
+        }
+    }
+
+    /**
+     * FCM を使う端末の手順「FCM の購読」の状態を、記録の照合・突き合わせの進行・依頼中の購読の組み合わせごとに決める。
+     * - 依頼中の購読があれば、記録が一致していても依頼中（購読を終えたとは言えないため）。
+     * - 記録が一致していれば、突き合わせが走っていても（起動のたびの突き合わせ等）購読済み。
+     * - 記録が無い・違う・読めなくても、突き合わせが進行中なら依頼中（購読を終えるまでの一時的な状態のため）。
+     * - 突き合わせが止まっていて記録が無い・違う・読めなければ、購読できていない（未達）。
+     */
+    @Test
+    fun setupStateForExpectedFollowsRecordAndProgress() {
+        val unmatched = listOf(FcmRecordCheck.ABSENT, FcmRecordCheck.DIFFERS, FcmRecordCheck.UNREADABLE)
+        val cases: List<SetupStateCase> =
+            listOf(
+                SetupStateCase(FcmRecordCheck.MATCHES, syncRunning = false, awaiting = false, FcmSetupState.SUBSCRIBED),
+                SetupStateCase(FcmRecordCheck.MATCHES, syncRunning = true, awaiting = false, FcmSetupState.SUBSCRIBED),
+                SetupStateCase(FcmRecordCheck.MATCHES, syncRunning = false, awaiting = true, FcmSetupState.SUBSCRIBING),
+                SetupStateCase(FcmRecordCheck.MATCHES, syncRunning = true, awaiting = true, FcmSetupState.SUBSCRIBING),
+            ) + unmatched.flatMap { record ->
+                listOf(
+                    SetupStateCase(record, syncRunning = false, awaiting = false, FcmSetupState.NOT_SUBSCRIBED),
+                    SetupStateCase(record, syncRunning = true, awaiting = false, FcmSetupState.SUBSCRIBING),
+                    SetupStateCase(record, syncRunning = false, awaiting = true, FcmSetupState.SUBSCRIBING),
+                    SetupStateCase(record, syncRunning = true, awaiting = true, FcmSetupState.SUBSCRIBING),
+                )
+            }
+
+        cases.forEach { case ->
+            assertEquals(
+                case.expected,
+                fcmSetupStateOf(
+                    FcmSubscriptionStatus.Expected(case.record, autoInitEnabled = true),
+                    syncRunning = case.syncRunning,
+                    awaitingSubscription = case.awaiting,
+                ),
+                case.toString(),
+            )
+        }
+    }
+
+    /** 手順「FCM の購読」の状態を決める 1 通りの入力と、期待する状態。 */
+    private data class SetupStateCase(
+        val record: FcmRecordCheck,
+        val syncRunning: Boolean,
+        val awaiting: Boolean,
+        val expected: FcmSetupState,
+    )
 
     /** 記録の照合は、無い・同じ topic・違う topic を見分ける。 */
     @Test

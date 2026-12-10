@@ -125,7 +125,7 @@ private fun receiveStatus(items: List<SetupItemUi>?): Pair<SetupOverviewStatus, 
     return when {
         unmet > 0 -> SetupOverviewStatus.UNMET to "未達${unmet}件"
         items.any { it.status == SetupStatus.UNKNOWN } ->
-            SetupOverviewStatus.UNKNOWN to "未確認（受信テスト未実行）"
+            SetupOverviewStatus.UNKNOWN to "未確認の手順があります"
         else -> SetupOverviewStatus.MET to null
     }
 }

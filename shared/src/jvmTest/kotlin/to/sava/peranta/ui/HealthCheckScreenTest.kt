@@ -9,6 +9,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
+import to.sava.peranta.autostart.RECEIVE_SELF_TEST_ID
+import to.sava.peranta.ui.setup.ReceiveSetupSteps
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -119,7 +121,7 @@ class HealthCheckScreenTest {
                         fixAids = listOf(
                             FixAid.Copy(label = "サーバーURL", value = "https://example.com"),
                             FixAid.Copy(label = "認証ヘッダの値", value = "Bearer token", sensitive = true),
-                            FixAid.Action(label = "ntfy を開く", onRun = { actionRun = true }),
+                            FixAid.Action(label = "設定を開く", onRun = { actionRun = true }),
                         ),
                     ),
                 ),
@@ -154,7 +156,7 @@ class HealthCheckScreenTest {
             state = HealthCheckState.FAILING,
             fixLabel = "登録し直す",
             onFix = {},
-            fixGuidance = "ntfy 側の設定を変更してください。",
+            fixGuidance = "移動先の画面で設定を変更してください。",
         )
         val checker = QueueHealthChecker(
             listOf(
@@ -182,17 +184,17 @@ class HealthCheckScreenTest {
             HealthCheckScreen(
                 checker = checker(
                     HealthCheckItem(
-                        id = "unifiedpush",
-                        label = "UnifiedPush の登録",
+                        id = "nls",
+                        label = "通知へのアクセス",
                         state = HealthCheckState.FAILING,
-                        fixLabel = "登録する",
+                        fixLabel = "権限を許可",
                         onFix = {},
                     ),
                 ),
             )
         }
-        onNodeWithTag("${TAG_HEALTH_FIX_PREFIX}unifiedpush").performClick()
-        onNodeWithTag("${TAG_HEALTH_FIX_PENDING_PREFIX}unifiedpush").assertIsDisplayed()
+        onNodeWithTag("${TAG_HEALTH_FIX_PREFIX}nls").performClick()
+        onNodeWithTag("${TAG_HEALTH_FIX_PENDING_PREFIX}nls").assertIsDisplayed()
     }
 
     /** 合格項目は「直す」ボタンを出さない。 */
@@ -217,7 +219,7 @@ class HealthCheckScreenTest {
             HealthCheckScreen(
                 checker = checker(
                     HealthCheckItem(
-                        id = "up-self-test",
+                        id = RECEIVE_SELF_TEST_ID,
                         label = "サーバ経由の受信テスト",
                         state = HealthCheckState.INFO,
                         fixLabel = "テスト実行",
@@ -226,7 +228,7 @@ class HealthCheckScreenTest {
                 ),
             )
         }
-        onNodeWithTag("${TAG_HEALTH_FIX_PREFIX}up-self-test").performClick()
+        onNodeWithTag("${TAG_HEALTH_FIX_PREFIX}$RECEIVE_SELF_TEST_ID").performClick()
         assertTrue(fixed)
     }
 
@@ -261,15 +263,15 @@ class HealthCheckScreenTest {
     fun recheckReRunsChecker() = runComposeUiTest {
         val checker = QueueHealthChecker(
             listOf(
-                listOf(HealthCheckItem(id = "unifiedpush", label = "登録", state = HealthCheckState.FAILING, fixLabel = "登録する", onFix = {})),
-                listOf(HealthCheckItem(id = "unifiedpush", label = "登録", state = HealthCheckState.PASS)),
+                listOf(HealthCheckItem(id = "nls", label = "通知へのアクセス", state = HealthCheckState.FAILING, fixLabel = "権限を許可", onFix = {})),
+                listOf(HealthCheckItem(id = "nls", label = "通知へのアクセス", state = HealthCheckState.PASS)),
             ),
         )
         setContent { HealthCheckScreen(checker = checker) }
 
-        onNodeWithTag("${TAG_HEALTH_FIX_PREFIX}unifiedpush").assertIsDisplayed()
+        onNodeWithTag("${TAG_HEALTH_FIX_PREFIX}nls").assertIsDisplayed()
         onNodeWithTag(TAG_HEALTH_RECHECK).performClick()
-        onAllNodesWithTag("${TAG_HEALTH_FIX_PREFIX}unifiedpush").assertCountEquals(0)
+        onAllNodesWithTag("${TAG_HEALTH_FIX_PREFIX}nls").assertCountEquals(0)
         onNodeWithTag(TAG_HEALTH_ALL_CLEAR).assertIsDisplayed()
         assertEquals(2, checker.calls)
     }
@@ -282,16 +284,16 @@ class HealthCheckScreenTest {
             HealthCheckScreen(
                 checker = checker(
                     HealthCheckItem(
-                        id = "unifiedpush",
-                        label = "3. UnifiedPush の登録",
+                        id = ReceiveSetupSteps.FCM_ID,
+                        label = "1. FCM の購読",
                         state = HealthCheckState.FAILING,
                         link = HealthCheckLink(label = "セットアップを開く", onOpen = { opened = true }),
                     ),
                 ),
             )
         }
-        onAllNodesWithTag("${TAG_HEALTH_FIX_PREFIX}unifiedpush").assertCountEquals(0)
-        onNodeWithTag("${TAG_HEALTH_LINK_PREFIX}unifiedpush").performClick()
+        onAllNodesWithTag("${TAG_HEALTH_FIX_PREFIX}${ReceiveSetupSteps.FCM_ID}").assertCountEquals(0)
+        onNodeWithTag("${TAG_HEALTH_LINK_PREFIX}${ReceiveSetupSteps.FCM_ID}").performClick()
         assertTrue(opened)
     }
 
@@ -300,16 +302,16 @@ class HealthCheckScreenTest {
     fun linkTapDoesNotShowDoneOrRecheck() = runComposeUiTest {
         val checker = checker(
             HealthCheckItem(
-                id = "up-self-test",
-                label = "5. 受信テスト",
+                id = ReceiveSetupSteps.SELF_TEST_ID,
+                label = "2. 受信テスト",
                 state = HealthCheckState.INFO,
                 link = HealthCheckLink(label = "セットアップを開く", onOpen = {}),
             ),
         )
         setContent { HealthCheckScreen(checker = checker) }
 
-        onNodeWithTag("${TAG_HEALTH_LINK_PREFIX}up-self-test").performClick()
-        onAllNodesWithTag("${TAG_HEALTH_FIX_PENDING_PREFIX}up-self-test").assertCountEquals(0)
+        onNodeWithTag("${TAG_HEALTH_LINK_PREFIX}${ReceiveSetupSteps.SELF_TEST_ID}").performClick()
+        onAllNodesWithTag("${TAG_HEALTH_FIX_PENDING_PREFIX}${ReceiveSetupSteps.SELF_TEST_ID}").assertCountEquals(0)
         assertEquals(1, checker.calls)
     }
 

@@ -12,8 +12,12 @@ import to.sava.peranta.ui.selfTestActionLabel
 import to.sava.peranta.ui.selfTestPassed
 import to.sava.peranta.ui.selfTestResultFact
 
-/** 動作チェックにおけるサーバ経由の受信テスト項目の id（§10.5）。 */
-const val RECEIVE_SELF_TEST_ID: String = "receive-self-test"
+/**
+ * 動作チェックにおけるサーバ経由の受信テスト項目の id（§10.5）。受信のセットアップの手順の id
+ * （[to.sava.peranta.ui.setup.ReceiveSetupSteps.orderedIds]）と重ねない。重なると、警告バナーの誘導先と設定の
+ * セットアップ状況の集計で、Desktop の項目が受信のセットアップの手順として扱われる。
+ */
+const val RECEIVE_SELF_TEST_ID: String = "desktop-receive-self-test"
 
 /**
  * Desktop の動作チェック（§10.5）。点検項目はログオン時自動起動（§3.3）と

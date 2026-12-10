@@ -17,9 +17,9 @@ import kotlin.test.assertTrue
 class SetupChecklistTest {
 
     private fun item(
-        id: String = "unifiedpush",
-        title: String = "UnifiedPush の登録",
-        description: String? = "登録してください。",
+        id: String = FCM,
+        title: String = "FCM の購読",
+        description: String? = "この端末の受信 topic を購読します。",
         status: SetupStatus = SetupStatus.TODO,
         statusDetail: String? = null,
         aids: List<FixAid> = emptyList(),
@@ -39,14 +39,14 @@ class SetupChecklistTest {
     fun standingModeRendersNumberedTitleBadgeDescriptionAndAction() = runComposeUiTest {
         setContent {
             SetupChecklist(
-                items = listOf(item(action = SetupAction(label = "登録する", run = {}))),
+                items = listOf(item(action = SetupAction(label = "購読をやり直す", run = {}))),
                 mode = SetupChecklistMode.STANDING,
             )
         }
-        onNodeWithText("1. UnifiedPush の登録").assertIsDisplayed()
-        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}unifiedpush").assertIsDisplayed()
-        onNodeWithText("登録してください。").assertIsDisplayed()
-        onNodeWithTag("${TAG_SETUP_ACTION_PREFIX}unifiedpush").assertIsDisplayed()
+        onNodeWithText("1. FCM の購読").assertIsDisplayed()
+        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}$FCM").assertIsDisplayed()
+        onNodeWithText("この端末の受信 topic を購読します。").assertIsDisplayed()
+        onNodeWithTag("${TAG_SETUP_ACTION_PREFIX}$FCM").assertIsDisplayed()
     }
 
     /** ページ内モードは番号と説明文を省き、タイトルだけを描く。 */
@@ -58,9 +58,9 @@ class SetupChecklistTest {
                 mode = SetupChecklistMode.IN_PAGE,
             )
         }
-        onNodeWithText("UnifiedPush の登録").assertIsDisplayed()
-        onNodeWithText("1. UnifiedPush の登録").assertDoesNotExist()
-        onNodeWithText("登録してください。").assertDoesNotExist()
+        onNodeWithText("FCM の購読").assertIsDisplayed()
+        onNodeWithText("1. FCM の購読").assertDoesNotExist()
+        onNodeWithText("この端末の受信 topic を購読します。").assertDoesNotExist()
     }
 
     /** 未確認（UNKNOWN）は ─ バッジに「未確認」の文言を添える。 */
@@ -68,11 +68,11 @@ class SetupChecklistTest {
     fun unknownStatusShowsUnknownLabel() = runComposeUiTest {
         setContent {
             SetupChecklist(
-                items = listOf(item(id = "up-server-config", status = SetupStatus.UNKNOWN)),
+                items = listOf(item(id = SELF_TEST, status = SetupStatus.UNKNOWN)),
                 mode = SetupChecklistMode.STANDING,
             )
         }
-        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}up-server-config").assertIsDisplayed()
+        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}$SELF_TEST").assertIsDisplayed()
         onNodeWithText("未確認").assertIsDisplayed()
     }
 
@@ -82,16 +82,16 @@ class SetupChecklistTest {
         setContent {
             SetupChecklist(
                 items = listOf(
-                    item(id = "ntfy-installed", status = SetupStatus.DONE),
-                    item(id = "unifiedpush", status = SetupStatus.TODO),
-                    item(id = "up-server-config", status = SetupStatus.UNKNOWN),
+                    item(id = NLS, status = SetupStatus.DONE),
+                    item(id = FCM, status = SetupStatus.TODO),
+                    item(id = SELF_TEST, status = SetupStatus.UNKNOWN),
                 ),
                 mode = SetupChecklistMode.STANDING,
             )
         }
-        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}ntfy-installed").assertTextEquals("✓")
-        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}unifiedpush").assertTextEquals("✗")
-        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}up-server-config").assertTextEquals("─")
+        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}$NLS").assertTextEquals("✓")
+        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}$FCM").assertTextEquals("✗")
+        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}$SELF_TEST").assertTextEquals("─")
     }
 
     /** コピーチップを押すと押した行に「コピーしました」が表示される。 */
@@ -100,17 +100,14 @@ class SetupChecklistTest {
         setContent {
             SetupChecklist(
                 items = listOf(
-                    item(
-                        id = "up-server-config",
-                        aids = listOf(FixAid.Copy(label = "サーバーURL", value = "https://example.com")),
-                    ),
+                    item(aids = listOf(FixAid.Copy(label = "サーバーURL", value = "https://example.com"))),
                 ),
                 mode = SetupChecklistMode.STANDING,
                 onCopyText = { _, _ -> },
             )
         }
         onNodeWithText("コピーしました").assertDoesNotExist()
-        onNodeWithTag("${TAG_SETUP_AID_PREFIX}up-server-config-0").performClick()
+        onNodeWithTag("${TAG_SETUP_AID_PREFIX}$FCM-0").performClick()
         onNodeWithText("コピーしました").assertIsDisplayed()
     }
 
@@ -120,11 +117,11 @@ class SetupChecklistTest {
         var ran = false
         setContent {
             SetupChecklist(
-                items = listOf(item(action = SetupAction(label = "登録する", run = { ran = true }))),
+                items = listOf(item(action = SetupAction(label = "購読をやり直す", run = { ran = true }))),
                 mode = SetupChecklistMode.STANDING,
             )
         }
-        onNodeWithTag("${TAG_SETUP_ACTION_PREFIX}unifiedpush").performClick()
+        onNodeWithTag("${TAG_SETUP_ACTION_PREFIX}$FCM").performClick()
         assertTrue(ran)
     }
 
@@ -138,11 +135,10 @@ class SetupChecklistTest {
             SetupChecklist(
                 items = listOf(
                     item(
-                        id = "up-server-config",
                         aids = listOf(
                             FixAid.Copy(label = "サーバーURL", value = "https://example.com"),
                             FixAid.Copy(label = "ヘッダ値", value = "Bearer tk", sensitive = true),
-                            FixAid.Action(label = "ntfy を開く", onRun = { actionRun = true }),
+                            FixAid.Action(label = "設定を開く", onRun = { actionRun = true }),
                         ),
                     ),
                 ),
@@ -153,32 +149,35 @@ class SetupChecklistTest {
                 },
             )
         }
-        onNodeWithTag("${TAG_SETUP_AID_PREFIX}up-server-config-1").performClick()
+        onNodeWithTag("${TAG_SETUP_AID_PREFIX}$FCM-1").performClick()
         assertEquals("Bearer tk", copiedValue)
         assertEquals(true, copiedSensitive)
         assertFalse(actionRun)
 
-        onNodeWithTag("${TAG_SETUP_AID_PREFIX}up-server-config-2").performClick()
+        onNodeWithTag("${TAG_SETUP_AID_PREFIX}$FCM-2").performClick()
         assertTrue(actionRun)
     }
 
-    /** ページ内モードでもコピーチップは描画され機能する（ウィザードの手順2 で使う）。 */
+    /** ページ内モードでもコピーチップは描画され機能する。 */
     @Test
     fun inPageModeStillRendersCopyChips() = runComposeUiTest {
         var copiedValue: String? = null
         setContent {
             SetupChecklist(
                 items = listOf(
-                    item(
-                        id = "up-server-config",
-                        aids = listOf(FixAid.Copy(label = "サーバーURL", value = "https://example.com")),
-                    ),
+                    item(aids = listOf(FixAid.Copy(label = "サーバーURL", value = "https://example.com"))),
                 ),
                 mode = SetupChecklistMode.IN_PAGE,
                 onCopyText = { text, _ -> copiedValue = text },
             )
         }
-        onNodeWithTag("${TAG_SETUP_AID_PREFIX}up-server-config-0").performClick()
+        onNodeWithTag("${TAG_SETUP_AID_PREFIX}$FCM-0").performClick()
         assertEquals("https://example.com", copiedValue)
+    }
+
+    private companion object {
+        const val FCM = ReceiveSetupSteps.FCM_ID
+        const val SELF_TEST = ReceiveSetupSteps.SELF_TEST_ID
+        const val NLS = WizardFlow.ITEM_NLS
     }
 }

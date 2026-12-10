@@ -25,24 +25,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 
 /** 画面冒頭の説明文（未達でも操作を妨げず、いつでも設定できる旨を示す）。 */
 private const val RECEIVE_SETUP_DESCRIPTION: String =
     "他の端末から届く通知を受け取るための設定です。上から順に確認してください。" +
         "未達の手順もいつでも設定できます。"
 
-/** 操作直後に反映を追いかける自動再チェックの回数と間隔（[HealthCheckScreen] と同じ型）。 */
-private const val RECHECK_COUNT: Int = 3
-private const val RECHECK_INTERVAL_MILLIS: Long = 2_000L
-
 /**
  * 受信のセットアップ常設画面。[provider] が返す手順を [SetupChecklist] の常設モードで描き、
  * 状態に依らず同じ位置に同じ道具（コピーチップ・主操作）を置く。
  *
  * [externalRefreshKey] が変わると再読込する。Android は画面復帰（ON_RESUME）ごとにこの値を進め、
- * ntfy やシステム設定から戻った直後の状態を反映する。手順内の操作を実行したあとは、非同期に反映される
- * 状態（UnifiedPush 登録・受信テスト）を追って数回だけ自動再チェックする。
+ * 他の画面から戻った直後の状態を反映する。手順内の操作を実行したあとと、動いている手順（実行中の受信テスト・
+ * 依頼中の FCM の購読）を見つけたときは、非同期に反映される状態を追って自動再チェックする（[SetupRecheck]）。
  * [onCopyText] はコピーチップで使うコピー処理で、null なら端末のクリップボードへフォールバックする。
  * [receiveEndpoint] が非 null のときは説明文の下に受信エンドポイントを表示する。
  * [showHeader] が false のときは画面見出し行（タイトルと「戻る」）を出さない。外側のアプリバーが
@@ -58,25 +53,16 @@ fun ReceiveSetupScreen(
     receiveEndpoint: String? = null,
     showHeader: Boolean = true,
 ) {
-    var manualRefresh by remember { mutableStateOf(0) }
-    var followUpRechecks by remember { mutableStateOf(0) }
+    val recheck = remember { SetupRecheck() }
     var items by remember { mutableStateOf<List<SetupItemUi>?>(null) }
 
-    LaunchedEffect(externalRefreshKey, manualRefresh) {
-        items = provider.items()
+    LaunchedEffect(externalRefreshKey, recheck.refreshTick) {
+        items = recheck.load(provider)
     }
 
-    // 操作の結果が非同期に反映される手順（UnifiedPush 登録・受信テスト）を追いかけて数回だけ再チェックする。
-    LaunchedEffect(followUpRechecks) {
-        if (followUpRechecks <= 0) return@LaunchedEffect
-        delay(RECHECK_INTERVAL_MILLIS)
-        manualRefresh++
-        followUpRechecks--
-    }
-
-    fun onActionInvoked() {
-        manualRefresh++
-        followUpRechecks = RECHECK_COUNT
+    // 操作の結果が非同期に反映される手順（FCM の購読・受信テスト）を追いかけて再チェックする。
+    LaunchedEffect(recheck.followUp) {
+        recheck.followUp?.let { current -> recheck.advance(current) { items } }
     }
 
     Surface(modifier = modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -108,14 +94,14 @@ fun ReceiveSetupScreen(
                 }
             } else {
                 SetupChecklist(
-                    items = withRecheckOnAction(loaded, ::onActionInvoked),
+                    items = withRecheckOnAction(loaded, recheck::onActionInvoked),
                     mode = SetupChecklistMode.STANDING,
                     onCopyText = onCopyText,
                 )
             }
 
             OutlinedButton(
-                onClick = { manualRefresh++ },
+                onClick = recheck::recheck,
                 modifier = Modifier.testTag(TAG_RECEIVE_SETUP_RECHECK),
             ) {
                 Text(text = "今すぐ再チェック")

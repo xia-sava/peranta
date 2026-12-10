@@ -314,16 +314,24 @@ class ConfigRepositoryTest {
         assertFalse(loaded.isReadyForSend)
     }
 
-    /** このアプリが読み書きしない設定キーは、次の保存で端末から取り除かれる。 */
+    /**
+     * このアプリが読み書きしない設定キーは、次の保存で端末から取り除かれる。失効端末の一覧と、受信テスト合格時の
+     * アクセストークンの指紋がこれに当たる。
+     */
     @Test
     fun droppedSettingKeysAreRemovedOnSave() {
-        val settings = MapSettings()
-        settings.putString("revokedDeviceIds", "dev-lost\ndev-old")
-        val repo = ConfigRepository(settings, SettingsSecretStore(settings))
+        mapOf(
+            "revokedDeviceIds" to "dev-lost\ndev-old",
+            "selfTestPassedTokenFingerprint" to "0123456789abcdef",
+        ).forEach { (key, value) ->
+            val settings = MapSettings()
+            settings.putString(key, value)
+            val repo = ConfigRepository(settings, SettingsSecretStore(settings))
 
-        repo.save(PerantaConfig())
+            repo.save(PerantaConfig())
 
-        assertFalse(settings.hasKey("revokedDeviceIds"))
+            assertFalse(settings.hasKey(key), key)
+        }
     }
 
     /** 仕事用プロファイルの転送は save/load で往復し、既定は転送しない（§3.1）。 */
@@ -479,34 +487,5 @@ class ConfigRepositoryTest {
         repo.save(PerantaConfig(sharedKeyBase64 = Base64.encode(generateKey())))
         repo.save(PerantaConfig(sharedKeyBase64 = null))
         assertNull(repo.load().sharedKeyBase64)
-    }
-
-    /** 受信テスト合格時のトークン指紋は未記録なら null で、記録すると load から読める（§10.6）。 */
-    @Test
-    fun selfTestPassFingerprintIsRecordedAndLoaded() {
-        val settings = MapSettings()
-        val repo = ConfigRepository(settings, SettingsSecretStore(settings))
-        assertNull(repo.load().selfTestPassedTokenFingerprint)
-
-        repo.recordSelfTestPass("fp-1")
-
-        assertEquals("fp-1", repo.load().selfTestPassedTokenFingerprint)
-    }
-
-    /** 指紋の記録は他の設定項目を巻き戻さず、記録済みの指紋は後からの save でも往復する。 */
-    @Test
-    fun recordingSelfTestPassKeepsOtherSettings() {
-        val settings = MapSettings()
-        val repo = ConfigRepository(settings, SettingsSecretStore(settings))
-        repo.save(PerantaConfig(host = "localhost", accessToken = "tok", deviceName = "desk"))
-
-        repo.recordSelfTestPass("fp-1")
-
-        val loaded = repo.load()
-        assertEquals("localhost", loaded.host)
-        assertEquals("desk", loaded.deviceName)
-        assertEquals("fp-1", loaded.selfTestPassedTokenFingerprint)
-        repo.save(loaded)
-        assertEquals("fp-1", repo.load().selfTestPassedTokenFingerprint)
     }
 }

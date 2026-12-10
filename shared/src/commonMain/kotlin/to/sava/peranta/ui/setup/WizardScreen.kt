@@ -46,10 +46,6 @@ import to.sava.peranta.ui.TAG_HOST
 import to.sava.peranta.ui.TAG_PORT
 import to.sava.peranta.ui.TAG_TOKEN
 
-/** 操作直後に反映を追いかける自動再チェックの回数と間隔（[ReceiveSetupScreen] と同じ型）。 */
-private const val RECHECK_COUNT: Int = 3
-private const val RECHECK_INTERVAL_MILLIS: Long = 2_000L
-
 /** [WizardAnswers] の保存表現の区切り。選択肢の名前にも真偽値にも現れない文字を使う。 */
 private const val WIZARD_ANSWERS_SEPARATOR: String = "/"
 
@@ -113,8 +109,7 @@ fun WizardScreen(
     var port by remember { mutableStateOf(config.port?.toString().orEmpty()) }
 
     var items by remember { mutableStateOf<List<SetupItemUi>?>(null) }
-    var manualRefresh by remember { mutableStateOf(0) }
-    var followUpRechecks by remember { mutableStateOf(0) }
+    val recheck = remember { SetupRecheck() }
 
     // 進行位置は再生成越しに保つ。QR 取り込みページでスキャナを開くと構成変更が起きるため、
     // 失うと未完了ページへの着地判定（didInit）ごと巻き戻って最初からやり直しになる。
@@ -198,20 +193,15 @@ fun WizardScreen(
         onSaved?.invoke()
     }
 
-    fun onActionInvoked() {
-        manualRefresh++
-        followUpRechecks = RECHECK_COUNT
+    // 画面復帰（externalRefreshKey）・操作と自動再チェック（refreshTick）・ページの遷移のたびに項目を読み直す。
+    // ページの遷移でも読み直すのは、前のページで保存した設定がそのページの項目の状態を変えるため。
+    LaunchedEffect(externalRefreshKey, recheck.refreshTick, page.id) {
+        items = recheck.load(provider)
     }
 
-    LaunchedEffect(externalRefreshKey, manualRefresh) {
-        items = provider.items()
-    }
-
-    LaunchedEffect(followUpRechecks) {
-        if (followUpRechecks <= 0) return@LaunchedEffect
-        delay(RECHECK_INTERVAL_MILLIS)
-        manualRefresh++
-        followUpRechecks--
+    // 操作の結果が非同期に反映される項目（FCM の購読・受信テスト）を追いかけて再チェックする。
+    LaunchedEffect(recheck.followUp) {
+        recheck.followUp?.let { current -> recheck.advance(current) { items } }
     }
 
     // 初回に項目が揃ったら、最初の未完了ページへ着地する（再入時の続きから開始）。
@@ -233,7 +223,7 @@ fun WizardScreen(
     }
 
     // 完了ページでは診断を集計して残項目を求める。ON_RESUME（externalRefreshKey）でも取り直す。
-    LaunchedEffect(page.id, manualRefresh, externalRefreshKey) {
+    LaunchedEffect(page.id, recheck.refreshTick, externalRefreshKey) {
         doneItems = if (page.id == WizardFlow.PAGE_DONE) healthChecker.check() else null
     }
 
@@ -283,7 +273,7 @@ fun WizardScreen(
                         onChooseSource = { answers = answers.copy(source = it) },
                         onChooseForward = { chooseForward(it) },
                         onSmsDirectReceiveChange = { setSmsDirectReceive(it) },
-                        onActionInvoked = ::onActionInvoked,
+                        onActionInvoked = recheck::onActionInvoked,
                         onOpenTimeline = onClose,
                     )
                 }
@@ -519,14 +509,6 @@ private fun ItemPageBody(
     }
     val pageItems = withRecheckOnAction(loaded.filter { it.id in page.itemIds }, onActionInvoked)
     SetupChecklist(items = pageItems, mode = SetupChecklistMode.IN_PAGE, onCopyText = onCopyText)
-    if (page.id == ReceiveSetupSteps.UNIFIED_PUSH_ID) {
-        Text(
-            text = "登録しても設定サーバと一致しないときは、「戻る」で" +
-                "${ReceiveSetupSteps.referenceTo(ReceiveSetupSteps.SERVER_CONFIG_ID)}に戻って直してください。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
     // SMS は遷移先のアプリ情報画面だけでは操作手順が分からないため、この項目に限り説明文を表示する。
     if (page.id == WizardFlow.PAGE_PERM_SMS) {
         pageItems.firstOrNull { it.id == WizardFlow.ITEM_SMS }?.description?.let {
@@ -673,14 +655,7 @@ private fun itemConsequence(id: String): String =
         WizardFlow.ITEM_SELF_BATTERY -> "バックグラウンドで通知を取りこぼすことがあります。"
         WizardFlow.ITEM_SMS -> "SMS を受信して転送できません。"
         WizardFlow.ITEM_POST_NOTIFICATIONS -> "受け取った通知をこの端末で表示できません。"
-        ReceiveSetupSteps.NTFY_INSTALLED_ID,
-        ReceiveSetupSteps.SERVER_CONFIG_ID,
-        ReceiveSetupSteps.NTFY_CREDENTIALS_ID,
-        ReceiveSetupSteps.UNIFIED_PUSH_ID,
-        ->
-            "他の端末からの通知や操作を受け取れません。"
-
-        ReceiveSetupSteps.NTFY_BATTERY_ID -> "省電力設定によっては通知の受信が遅れたり止まったりすることがあります。"
+        ReceiveSetupSteps.FCM_ID -> "他の端末からの通知や操作が、すぐには届かないことがあります。"
         ReceiveSetupSteps.SELF_TEST_ID -> "本当に受信できるかを確認できていません。"
         WizardFlow.ITEM_AUTOSTART -> "サインイン後すぐには受信を始められないことがあります。"
         else -> "一部の機能が使えないことがあります。"
@@ -691,10 +666,7 @@ private fun skipConsequence(pageId: String): String =
     when (pageId) {
         WizardFlow.PAGE_AUTOSTART -> "この設定を飛ばすと、サインイン後すぐには受信を始められないことがあります。"
         WizardFlow.PAGE_REVERSE_CHANNEL ->
-            "この設定を飛ばすと、他の端末からこの端末の通知を消したり、既読にしたりできなくなります。"
-
-        ReceiveSetupSteps.NTFY_BATTERY_ID ->
-            "この設定を飛ばすと、省電力設定によっては通知の受信が遅れたり止まったりすることがあります。"
+            "この設定を飛ばすと、他の端末からこの端末の通知を消したり既読にしたりできるかを、確認しないまま進みます。"
 
         ReceiveSetupSteps.SELF_TEST_ID -> "この設定を飛ばすと、本当に受信できるかを確認しないまま進みます。"
         else -> "この設定はあとで設定できます。"

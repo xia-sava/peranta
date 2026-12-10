@@ -5,7 +5,7 @@ import to.sava.peranta.android.CompanionAssociation
 actual fun platformCapabilities(): PlatformCapabilities = PlatformCapabilities(
     canCaptureNotifications = true,
     canReceiveSms = true,
-    usesUnifiedPush = true,
+    hasReceiveSetup = true,
     requiresPostNotificationsPermission = true,
     supportsAutoStart = false,
     requiresCompanionAssociation = CompanionAssociation.isRequired(),

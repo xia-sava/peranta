@@ -4,9 +4,12 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -15,6 +18,8 @@ import androidx.compose.ui.test.v2.runComposeUiTest
 import com.russhwolf.settings.MapSettings
 import to.sava.peranta.config.ConfigRepository
 import to.sava.peranta.config.PerantaConfig
+import to.sava.peranta.net.SelfTestResult
+import to.sava.peranta.net.SelfTestStatus
 import to.sava.peranta.pairing.PairingImportController
 import to.sava.peranta.pairing.SettingsController
 import to.sava.peranta.platform.PlatformCapabilities
@@ -35,20 +40,20 @@ class WizardScreenTest {
 
     private val emptyHealthChecker = HealthChecker { emptyList<HealthCheckItem>() }
 
-    /** Desktop 相当の caps（自動起動を持ち、通知捕捉・SMS・UnifiedPush・POST_NOTIFICATIONS は持たない）。 */
+    /** Desktop 相当の caps（自動起動を持ち、通知捕捉・SMS・受信のセットアップ・POST_NOTIFICATIONS は持たない）。 */
     private val desktopCaps = PlatformCapabilities(
         canCaptureNotifications = false,
         canReceiveSms = false,
-        usesUnifiedPush = false,
+        hasReceiveSetup = false,
         requiresPostNotificationsPermission = false,
         supportsAutoStart = true,
     )
 
-    /** Android 相当の caps（通知捕捉・SMS・UnifiedPush・POST_NOTIFICATIONS を持ち、自動起動は持たない）。 */
+    /** Android 相当の caps（通知捕捉・SMS・受信のセットアップ・POST_NOTIFICATIONS を持ち、自動起動は持たない）。 */
     private val androidCaps = PlatformCapabilities(
         canCaptureNotifications = true,
         canReceiveSms = true,
-        usesUnifiedPush = true,
+        hasReceiveSetup = true,
         requiresPostNotificationsPermission = true,
         supportsAutoStart = false,
     )
@@ -62,6 +67,52 @@ class WizardScreenTest {
             statusDetail = null,
             action = SetupAction(label = "登録する", run = {}),
         )
+
+    /** 許可済みの通知の表示。「転送しない」の経路で受信の手順の前に通るページの項目。 */
+    private val postNotificationsDone = SetupItemUi(
+        id = WizardFlow.ITEM_POST_NOTIFICATIONS,
+        title = "通知の表示",
+        description = null,
+        status = SetupStatus.DONE,
+        statusDetail = null,
+        action = SetupAction(label = "設定を開く", run = {}),
+    )
+
+    /** 受信のセットアップの手順を、FCM の購読の状態 [fcmState] と受信テストの状態 [selfTestStatus] で組む。 */
+    private fun receiveItems(
+        fcmState: FcmSetupState,
+        selfTestStatus: SelfTestStatus,
+        onRunSelfTest: () -> Unit = {},
+    ): List<SetupItemUi> =
+        receiveSetupItems(
+            fcmState = fcmState,
+            selfTestStatus = selfTestStatus,
+            onResubscribe = {},
+            onRunSelfTest = onRunSelfTest,
+        )
+
+    /**
+     * 受信テストを走らせると、そのあと [RUNNING_LOADS] 回の読み込みのあいだ実行中を返し、続けて合格を返す供給元。
+     * 実行中が、操作の直後に必ず行う 3 回の自動再チェックより長く続く様子を模す。
+     */
+    private inner class RunningSelfTestProvider : SetupItemsProvider {
+        private var calls = 0
+        private var startedAt: Int? = null
+
+        override suspend fun items(): List<SetupItemUi> {
+            calls++
+            val status = when (val started = startedAt) {
+                null -> SelfTestStatus.NotRun
+                else -> if (calls - started <= RUNNING_LOADS) {
+                    SelfTestStatus.Running
+                } else {
+                    SelfTestStatus.Done(SelfTestResult.Delivered, 0L)
+                }
+            }
+            return listOf(postNotificationsDone) +
+                receiveItems(FcmSetupState.SUBSCRIBED, status, onRunSelfTest = { startedAt = calls })
+        }
+    }
 
     /** hasSharedKey・端末名まで揃った設定。Android の再入で役割ページから始まる。 */
     private fun pairedConfig(): PerantaConfig = PerantaConfig(
@@ -349,6 +400,115 @@ class WizardScreenTest {
         onNodeWithTag(TAG_WIZARD_TIMELINE).assertIsDisplayed()
     }
 
+    /**
+     * Google Play 開発者サービスの無い端末でも受信の手順で行き止まりにならない。FCM の購読は未確認のまま「次へ」で進め、
+     * 受信テスト（ボタンが無い）は「次へ」が無効なまま「あとで設定する」で飛ばして完了ページへ着く。
+     */
+    @Test
+    fun noPlayServicesDeviceWalksReceivePagesToDone() = runComposeUiTest {
+        val repo = ConfigRepository(MapSettings())
+        repo.save(pairedConfig())
+        val controller = SettingsController(repo)
+        setContent {
+            WizardScreen(
+                caps = androidCaps,
+                controller = controller,
+                provider = FakeProvider(
+                    listOf(postNotificationsDone) + receiveItems(FcmSetupState.NO_PLAY_SERVICES, SelfTestStatus.NotRun),
+                ),
+                healthChecker = emptyHealthChecker,
+                onClose = {},
+            )
+        }
+
+        onNodeWithTag(TAG_WIZARD_ROLE_RECEIVE).performClick()
+        onNodeWithTag(TAG_WIZARD_NEXT).performClick() // 通知の自動転送 → 通知の表示
+        onNodeWithTag(TAG_WIZARD_NEXT).performClick() // 通知の表示 → FCM の購読
+        onNodeWithTag(TAG_WIZARD_TITLE).assertTextEquals("FCM の購読")
+        onNodeWithTag(TAG_WIZARD_NEXT).assertIsEnabled()
+        onNodeWithTag(TAG_WIZARD_NEXT).performClick() // FCM の購読 → 受信テスト
+        onNodeWithTag(TAG_WIZARD_TITLE).assertTextEquals("受信テスト")
+        onNodeWithTag(TAG_WIZARD_NEXT).assertIsNotEnabled()
+        onAllNodesWithTag("${TAG_SETUP_ACTION_PREFIX}${ReceiveSetupSteps.SELF_TEST_ID}").assertCountEquals(0)
+
+        onNodeWithTag(TAG_WIZARD_SKIP).performClick()
+        onNodeWithText("この設定を飛ばすと、本当に受信できるかを確認しないまま進みます。").assertIsDisplayed()
+        onNodeWithTag(TAG_WIZARD_SKIP_CONFIRM).performClick()
+        onNodeWithTag(TAG_WIZARD_TIMELINE).assertIsDisplayed()
+    }
+
+    /**
+     * 前のページで保存した設定が FCM の購読の状態を変えたら、そのページへ移ったときに読み直して反映する。
+     * 端末名を入れる前は設定なし（前提未達）、入れたあとは購読済みになる供給元で、「転送しない」の経路を進むと、
+     * FCM の購読のページで「次へ」が有効になる。
+     */
+    @Test
+    fun fcmPageReloadsItemsChangedBySettingsSavedOnEarlierPages() = runComposeUiTest {
+        val repo = ConfigRepository(MapSettings())
+        repo.save(pairedConfig().copy(deviceName = null))
+        val controller = SettingsController(repo)
+        val provider = SetupItemsProvider {
+            val fcmState = if (repo.load().deviceName.isNullOrBlank()) {
+                FcmSetupState.NOT_CONFIGURED
+            } else {
+                FcmSetupState.SUBSCRIBED
+            }
+            listOf(postNotificationsDone) + receiveItems(fcmState, SelfTestStatus.NotRun)
+        }
+        setContent {
+            WizardScreen(
+                caps = androidCaps,
+                controller = controller,
+                provider = provider,
+                healthChecker = emptyHealthChecker,
+            )
+        }
+
+        // 端末名が無いため、端末名のページに着地する。
+        onNodeWithTag("wizard-settings-deviceName").performTextReplacement("phone-1")
+        onNodeWithTag(TAG_WIZARD_NEXT).performClick() // 端末名 → 通知の自動転送
+        onNodeWithTag(TAG_WIZARD_ROLE_RECEIVE).performClick()
+        onNodeWithTag(TAG_WIZARD_NEXT).performClick() // 通知の自動転送 → 通知の表示
+        onNodeWithTag(TAG_WIZARD_NEXT).performClick() // 通知の表示 → FCM の購読
+
+        onNodeWithTag(TAG_WIZARD_TITLE).assertTextEquals("FCM の購読")
+        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}${ReceiveSetupSteps.FCM_ID}").assertTextEquals("✓")
+        onNodeWithTag(TAG_WIZARD_NEXT).assertIsEnabled()
+    }
+
+    /**
+     * 受信テストのページで「テスト実行」を押したあと、実行中の間は操作の直後の 3 回を越えて自動再チェックを続け、
+     * 合格を反映して「次へ」を有効にする。
+     */
+    @Test
+    fun selfTestPageFollowsRunningTestUntilResult() = runComposeUiTest {
+        val repo = ConfigRepository(MapSettings())
+        repo.save(pairedConfig())
+        val controller = SettingsController(repo)
+        val provider = RunningSelfTestProvider()
+        setContent {
+            WizardScreen(
+                caps = androidCaps,
+                controller = controller,
+                provider = provider,
+                healthChecker = emptyHealthChecker,
+            )
+        }
+
+        onNodeWithTag(TAG_WIZARD_ROLE_RECEIVE).performClick()
+        onNodeWithTag(TAG_WIZARD_NEXT).performClick() // 通知の自動転送 → 通知の表示
+        onNodeWithTag(TAG_WIZARD_NEXT).performClick() // 通知の表示 → FCM の購読
+        onNodeWithTag(TAG_WIZARD_NEXT).performClick() // FCM の購読 → 受信テスト
+        onNodeWithTag(TAG_WIZARD_TITLE).assertTextEquals("受信テスト")
+        onNodeWithTag("${TAG_SETUP_ACTION_PREFIX}${ReceiveSetupSteps.SELF_TEST_ID}").performClick()
+
+        repeat(FOLLOW_UP_RECHECK_MAX_COUNT + 2) { mainClock.advanceTimeBy(FOLLOW_UP_RECHECK_INTERVAL_MILLIS) }
+        waitForIdle()
+
+        onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}${ReceiveSetupSteps.SELF_TEST_ID}").assertTextEquals("✓")
+        onNodeWithTag(TAG_WIZARD_NEXT).assertIsEnabled()
+    }
+
     // --- onSaved 規律 ---
 
     /** 編集ページの入力→「次へ」（dirty 時の保存）と、鍵作成の各操作で onSaved が呼ばれる。 */
@@ -431,5 +591,8 @@ class WizardScreenTest {
 
     private companion object {
         const val SCROLLBAR_SLOT_TAG = "scrollbar-slot"
+
+        /** 受信テストを走らせたあと実行中を返し続ける読み込みの回数。操作の直後に必ず行う 3 回の自動再チェックを越える。 */
+        const val RUNNING_LOADS = 6
     }
 }

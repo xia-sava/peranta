@@ -11,19 +11,11 @@ import android.os.PowerManager
 import android.os.UserManager
 import android.provider.Settings
 import co.touchlab.kermit.Logger
-import org.unifiedpush.android.connector.UnifiedPush
-import to.sava.peranta.config.PerantaConfig
-import to.sava.peranta.net.EndpointServerMatch
-import to.sava.peranta.net.httpBaseUrl
-import to.sava.peranta.net.matchEndpointServer
-import to.sava.peranta.ui.FixAid
-
-/** ntfy アプリのパッケージ名。ディストリビュータ導入・省電力除外の点検対象。 */
-private const val NTFY_PACKAGE = "io.heckel.ntfy"
+import to.sava.peranta.ui.setup.FcmSetupState
 
 /**
  * 受信・送信のセットアップに要する Android 実環境の判定・操作・素材を一手に持つ。
- * PackageManager / UnifiedPush / PowerManager / NotificationManager への実アクセスと、
+ * PackageManager / PowerManager / NotificationManager / FCM の購読への実アクセスと、
  * 「直す」で起動するシステム設定 Intent の段階フォールバックをここへ集約し、上位の画面や
  * 動作チェックはこの結果と操作だけを使う。権限系の案内手順文もここが所有する。
  */
@@ -35,33 +27,8 @@ class AndroidSetupProbe(context: Context) {
     private val notificationManager = appContext.getSystemService(NotificationManager::class.java)
     private val userManager = appContext.getSystemService(UserManager::class.java)
 
-    /** ntfy（ディストリビュータ）が導入され既定に設定し得る状態か。 */
-    fun ntfyInstalled(): Boolean =
-        UnifiedPush.getDistributors(appContext).contains(NTFY_PACKAGE)
-
-    /**
-     * ntfy 以外に導入されているディストリビュータの表示名。
-     * これらは自動で採用しないため（[distributorSelection]）、居ることを ntfy 導入の手順の事実として示す。
-     */
-    fun otherDistributors(): List<String> =
-        UnifiedPush.getDistributors(appContext)
-            .filterNot { it == NTFY_PACKAGE }
-            .map(::applicationLabelOf)
-
-    /** UnifiedPush へ登録済みで受信エンドポイントの払い出しを受けているか。 */
-    fun upRegistered(config: PerantaConfig): Boolean =
-        UnifiedPush.getAckDistributor(appContext) != null && config.unifiedPushEndpoint != null
-
-    /**
-     * UnifiedPush へ登録済みか（ディストリビュータを ack 済みか）。
-     * config の受信要件が欠けていても受信のセットアップ画面へ入れるよう、登録の有無だけを見る。
-     */
-    fun unifiedPushRegistered(): Boolean =
-        UnifiedPush.getAckDistributor(appContext) != null
-
-    /** 払い出しエンドポイントと設定サーバの照合結果。endpoint 未払い出しなら null。 */
-    fun endpointMatch(config: PerantaConfig): EndpointServerMatch? =
-        config.unifiedPushEndpoint?.let { matchEndpointServer(it, config) }
+    /** 受信のセットアップの手順「FCM の購読」の状態（§10.6）。 */
+    suspend fun fcmSetupState(): FcmSetupState = PerantaFcm.setupState(appContext)
 
     /** 通知へのアクセス（NotificationListener）が許可されているか。 */
     fun nlsGranted(): Boolean {
@@ -72,10 +39,6 @@ class AndroidSetupProbe(context: Context) {
     /** このアプリがバッテリー最適化から除外されているか。 */
     fun selfBatteryIgnored(): Boolean =
         powerManager.isIgnoringBatteryOptimizations(appContext.packageName)
-
-    /** ntfy アプリがバッテリー最適化から除外されているか。 */
-    fun ntfyBatteryIgnored(): Boolean =
-        powerManager.isIgnoringBatteryOptimizations(NTFY_PACKAGE)
 
     /** SMS 受信権限が許可されているか。 */
     fun smsGranted(): Boolean =
@@ -90,30 +53,9 @@ class AndroidSetupProbe(context: Context) {
     fun hasWorkProfile(): Boolean =
         (userManager?.userProfiles?.size ?: 1) > 1
 
-    /** ntfy 側のサーバ設定へ貼り付ける値と ntfy 起動をまとめた補助操作。貼り先は ntfy アプリの表記に合わせる。 */
-    fun ntfyServerAids(config: PerantaConfig): List<FixAid> =
-        listOf(
-            FixAid.Copy(label = "デフォルトのサーバーに貼るサーバーURL", value = config.httpBaseUrl()),
-            FixAid.Action(label = "ntfy を開く", onRun = ::openNtfyApp),
-        )
-
-    /** ntfy 側のカスタムヘッダーへ貼り付ける値と ntfy 起動をまとめた補助操作。 */
-    fun ntfyCredentialAids(config: PerantaConfig): List<FixAid> =
-        listOf(
-            FixAid.Copy(label = "カスタムヘッダーのサービスURL", value = config.httpBaseUrl()),
-            FixAid.Copy(label = "カスタムヘッダーのヘッダ名", value = "Authorization"),
-            FixAid.Copy(label = "カスタムヘッダーのヘッダ値", value = "Bearer ${config.accessToken.orEmpty()}", sensitive = true),
-            FixAid.Action(label = "ntfy を開く", onRun = ::openNtfyApp),
-        )
-
-    /** UnifiedPush へ登録し、受信エンドポイントの払い出しを促す。 */
-    fun register() {
-        PerantaUnifiedPush.register(appContext)
-    }
-
-    /** エンドポイントを取り直す（ntfy の既定サーバー変更後は再登録でしか新サーバーへ移れない）。 */
-    fun reregister() {
-        PerantaUnifiedPush.reregister(appContext)
+    /** FCM の購読をやり直す（§10.6）。終わりは待たない。 */
+    fun resubscribeFcm() {
+        PerantaFcm.resubscribe(appContext)
     }
 
     /** 自己疎通テストを開始する。 */
@@ -135,34 +77,6 @@ class AndroidSetupProbe(context: Context) {
         startFirstResolvable(request, batteryOptimizationListIntent(), appDetailsIntent(), genericSettingsIntent())
     }
 
-    /** バッテリー最適化の一覧を開く（ntfy を除外させる）。 */
-    fun openBatteryOptimizationList() {
-        startFirstResolvable(batteryOptimizationListIntent(), genericSettingsIntent())
-    }
-
-    /** ストアで ntfy を開く。 */
-    fun openNtfyInStore() {
-        val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$NTFY_PACKAGE"))
-        val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$NTFY_PACKAGE"))
-        startFirstResolvable(market, web)
-    }
-
-    /** ntfy アプリを起動する。導入済み前提の操作で、解決できなければストア導線へ降格する。 */
-    fun openNtfyApp() {
-        val launchIntent = appContext.packageManager.getLaunchIntentForPackage(NTFY_PACKAGE)
-        if (launchIntent == null) {
-            openNtfyInStore()
-            return
-        }
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            appContext.startActivity(launchIntent)
-        } catch (error: ActivityNotFoundException) {
-            log.w(error) { "ntfy launch intent not resolvable" }
-            openNtfyInStore()
-        }
-    }
-
     /** このアプリの通知設定を開く。 */
     fun openAppNotificationSettings() {
         val settings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -173,17 +87,6 @@ class AndroidSetupProbe(context: Context) {
     /** このアプリのアプリ情報画面を開く（権限変更へ誘導）。 */
     fun openAppDetailsSettings() {
         startFirstResolvable(appDetailsIntent(), genericSettingsIntent())
-    }
-
-    /** インストール済みパッケージの表示名。解決できなければパッケージ名のまま示す。 */
-    private fun applicationLabelOf(packageName: String): String {
-        val packageManager = appContext.packageManager
-        return try {
-            packageManager.getApplicationLabel(packageManager.getApplicationInfo(packageName, 0)).toString()
-        } catch (error: PackageManager.NameNotFoundException) {
-            log.w(error) { "application label not resolvable: $packageName" }
-            packageName
-        }
     }
 
     private fun appDetailsIntent(): Intent =

@@ -9,8 +9,11 @@ data class PlatformCapabilities(
     val canCaptureNotifications: Boolean,
     /** SMS を直接受信できるか（RECEIVE_SMS）。 */
     val canReceiveSms: Boolean,
-    /** 受信経路が UnifiedPush か。true なら UnifiedPush、false なら WebSocket 直購読。 */
-    val usesUnifiedPush: Boolean,
+    /**
+     * 受信のセットアップ（§10.6）を持つか。true なら FCM で起こされて取りに行く受信経路で、ウィザードに受信の手順を
+     * 出す。false なら WebSocket 直購読で、利用者が整える受信の手順を持たない。
+     */
+    val hasReceiveSetup: Boolean,
     /** 通知の表示に POST_NOTIFICATIONS 権限を要するか。 */
     val requiresPostNotificationsPermission: Boolean,
     /** OS 起動時に自動起動する仕組みを持つか。 */

@@ -1,6 +1,7 @@
 package to.sava.peranta.ui.setup
 
 import to.sava.peranta.config.PerantaConfig
+import to.sava.peranta.net.SelfTestStatus
 import to.sava.peranta.platform.PlatformCapabilities
 import kotlin.io.encoding.Base64
 import kotlin.test.Test
@@ -10,20 +11,20 @@ import kotlin.test.assertTrue
 
 class WizardFlowTest {
 
-    /** Desktop 相当の caps（自動起動を持ち、通知捕捉・SMS・UnifiedPush・POST_NOTIFICATIONS は持たない）。 */
+    /** Desktop 相当の caps（自動起動を持ち、通知捕捉・SMS・受信のセットアップ・POST_NOTIFICATIONS は持たない）。 */
     private val desktopCaps = PlatformCapabilities(
         canCaptureNotifications = false,
         canReceiveSms = false,
-        usesUnifiedPush = false,
+        hasReceiveSetup = false,
         requiresPostNotificationsPermission = false,
         supportsAutoStart = true,
     )
 
-    /** Android 相当の caps（通知捕捉・SMS・UnifiedPush・POST_NOTIFICATIONS を持ち、自動起動は持たない）。 */
+    /** Android 相当の caps（通知捕捉・SMS・受信のセットアップ・POST_NOTIFICATIONS を持ち、自動起動は持たない）。 */
     private val androidCaps = PlatformCapabilities(
         canCaptureNotifications = true,
         canReceiveSms = true,
-        usesUnifiedPush = true,
+        hasReceiveSetup = true,
         requiresPostNotificationsPermission = true,
         supportsAutoStart = false,
     )
@@ -144,7 +145,7 @@ class WizardFlowTest {
         assertTrue(desktop.contains(WizardFlow.PAGE_AUTOSTART))
     }
 
-    /** 自動転送 ON は捕捉側権限 3 ページ＋通知表示＋逆方向チャネル（S4 集約）で終わる。 */
+    /** 自動転送 ON は捕捉側権限 3 ページ＋通知表示＋逆方向チャネル（受信手順の 1 ページ集約）で終わる。 */
     @Test
     fun forwardOnShowsPermissionsPostNotificationsAndReverseChannel() {
         val ids = pageIds(
@@ -163,7 +164,7 @@ class WizardFlowTest {
                 ),
             ),
         )
-        // 転送 ON では受信手順は逆方向チャネル 1 ページへ集約され、R2-R6 の個別ページには展開しない。
+        // 転送 ON では受信手順は逆方向チャネル 1 ページへ集約され、1 手順 1 ページには展開しない。
         assertFalse(ids.any { it in ReceiveSetupSteps.orderedIds })
     }
 
@@ -216,7 +217,7 @@ class WizardFlowTest {
         assertFalse(ids.contains(WizardFlow.PAGE_PERM_SMS))
     }
 
-    /** 自動転送 OFF は通知表示＋受信手順（R2-R6）で、逆方向チャネル（S4）は出ない。 */
+    /** 自動転送 OFF は通知表示＋受信手順（1 手順 1 ページ）で、逆方向チャネルは出ない。 */
     @Test
     fun forwardOffShowsPostNotificationsAndReceiveStepsWithoutReverseChannel() {
         val ids = pageIds(
@@ -244,7 +245,7 @@ class WizardFlowTest {
 
     // --- skippable フラグ ---
 
-    /** 逆方向チャネル・ntfy 省電力・受信テスト・自動起動だけが skippable で、必須の権限・編集ページは skippable でない。 */
+    /** 逆方向チャネル・受信テスト・自動起動だけが skippable で、FCM の購読・必須の権限・編集ページは skippable でない。 */
     @Test
     fun skippableFlagsMatchSpec() {
         val send = WizardFlow.pages(
@@ -260,9 +261,8 @@ class WizardFlowTest {
             paired(),
             WizardAnswers(source = WizardSourceChoice.JOIN, forward = false),
         )
-        assertTrue(receive.first { it.id == ReceiveSetupSteps.NTFY_BATTERY_ID }.skippable)
         assertTrue(receive.first { it.id == ReceiveSetupSteps.SELF_TEST_ID }.skippable)
-        assertFalse(receive.first { it.id == ReceiveSetupSteps.UNIFIED_PUSH_ID }.skippable)
+        assertFalse(receive.first { it.id == ReceiveSetupSteps.FCM_ID }.skippable)
 
         val desktop = WizardFlow.pages(desktopCaps, PerantaConfig(), WizardAnswers(source = WizardSourceChoice.BE_SOURCE))
         assertTrue(desktop.first { it.id == WizardFlow.PAGE_AUTOSTART }.skippable)
@@ -334,49 +334,76 @@ class WizardFlowTest {
     }
 
     /**
-     * ntfy 側の設定を直接検査できない手順（サーバ設定・認証情報）は未確認（UNKNOWN）でも通過でき、
-     * 要対処（TODO）になると未完了へ戻る。
+     * FCM の購読は未確認（UNKNOWN。購読の依頼中・Google Play 開発者サービスなし）でも通過でき、
+     * 未達（TODO）・前提未達（BLOCKED）なら止まる。
      */
     @Test
-    fun indirectlyVerifiedPagesProceedOnUnknownButNotOnTodo() {
-        listOf(ReceiveSetupSteps.SERVER_CONFIG_ID, ReceiveSetupSteps.NTFY_CREDENTIALS_ID).forEach { id ->
-            val page = WizardPage(id, ReceiveSetupSteps.titleOf(id), itemIds = listOf(id))
-            assertTrue(
-                WizardFlow.isPageComplete(
-                    page,
-                    PerantaConfig(),
-                    WizardAnswers(),
-                    listOf(item(id, SetupStatus.UNKNOWN)),
-                ),
-                id,
-            )
-            assertFalse(
-                WizardFlow.isPageComplete(page, PerantaConfig(), WizardAnswers(), listOf(item(id, SetupStatus.TODO))),
-                id,
-            )
-            assertTrue(
-                WizardFlow.isPageComplete(page, PerantaConfig(), WizardAnswers(), listOf(item(id, SetupStatus.DONE))),
-                id,
+    fun fcmPageProceedsOnUnknownButNotOnTodoOrBlocked() {
+        val id = ReceiveSetupSteps.FCM_ID
+        val page = WizardPage(id, ReceiveSetupSteps.titleOf(id), itemIds = listOf(id))
+        mapOf(
+            SetupStatus.DONE to true,
+            SetupStatus.UNKNOWN to true,
+            SetupStatus.TODO to false,
+            SetupStatus.BLOCKED to false,
+        ).forEach { (status, passes) ->
+            assertEquals(
+                passes,
+                WizardFlow.isPageComplete(page, PerantaConfig(), WizardAnswers(), listOf(item(id, status))),
+                "status=$status",
             )
         }
     }
 
-    /** UNKNOWN の緩和は直接検査できない手順に限られ、他の項目（例: unifiedpush）は UNKNOWN では通過しない。 */
+    /** 未確認のまま通過できるのは FCM の購読だけで、受信テストは未確認（未実行）では通過しない。 */
     @Test
-    fun unknownPassIsLimitedToIndirectlyVerifiedSteps() {
-        val page = WizardPage(
-            ReceiveSetupSteps.UNIFIED_PUSH_ID,
-            "UnifiedPush の登録",
-            itemIds = listOf(ReceiveSetupSteps.UNIFIED_PUSH_ID),
-        )
+    fun unknownPassIsLimitedToFcmSubscription() {
+        val id = ReceiveSetupSteps.SELF_TEST_ID
+        val page = WizardPage(id, ReceiveSetupSteps.titleOf(id), itemIds = listOf(id))
         assertFalse(
-            WizardFlow.isPageComplete(
-                page,
-                PerantaConfig(),
-                WizardAnswers(),
-                listOf(item(ReceiveSetupSteps.UNIFIED_PUSH_ID, SetupStatus.UNKNOWN)),
-            ),
+            WizardFlow.isPageComplete(page, PerantaConfig(), WizardAnswers(), listOf(item(id, SetupStatus.UNKNOWN))),
         )
+    }
+
+    /**
+     * Google Play 開発者サービスの無い端末でも、受信の手順で行き止まりにならない。FCM の購読は未確認のまま通過でき、
+     * 受信テスト（ボタンが無く合格しようがない）は「あとで設定する」で飛ばせる。転送の有無の両方で確かめる。
+     */
+    @Test
+    fun noPlayServicesDeviceNeverDeadEndsOnReceivePages() {
+        val items = receiveSetupItems(
+            fcmState = FcmSetupState.NO_PLAY_SERVICES,
+            selfTestStatus = SelfTestStatus.NotRun,
+            onResubscribe = {},
+            onRunSelfTest = {},
+        )
+        listOf(true, false).forEach { forward ->
+            val config = paired()
+            val answers = WizardAnswers(source = WizardSourceChoice.JOIN, forward = forward)
+            val receivePages = WizardFlow.pages(androidCaps, config, answers)
+                .filter { page -> page.itemIds.any { it in ReceiveSetupSteps.orderedIds } }
+            assertTrue(receivePages.isNotEmpty(), "forward=$forward")
+            receivePages.forEach { page ->
+                assertTrue(
+                    WizardFlow.isPageComplete(page, config, answers, items) || page.skippable,
+                    "ページ ${page.id} で行き止まりになる (forward=$forward)",
+                )
+            }
+        }
+    }
+
+    /** Google Play 開発者サービスの無い端末で、FCM の購読のページは未確認のまま「次へ」で進める（飛ばす必要が無い）。 */
+    @Test
+    fun noPlayServicesDevicePassesFcmPageWithoutSkipping() {
+        val items = receiveSetupItems(
+            fcmState = FcmSetupState.NO_PLAY_SERVICES,
+            selfTestStatus = SelfTestStatus.NotRun,
+            onResubscribe = {},
+            onRunSelfTest = {},
+        )
+        val answers = WizardAnswers(source = WizardSourceChoice.JOIN, forward = false)
+        val fcmPage = WizardFlow.pages(androidCaps, paired(), answers).single { it.id == ReceiveSetupSteps.FCM_ID }
+        assertTrue(WizardFlow.isPageComplete(fcmPage, paired(), answers, items))
     }
 
     /**

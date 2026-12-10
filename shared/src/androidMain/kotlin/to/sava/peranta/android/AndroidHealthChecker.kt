@@ -19,7 +19,7 @@ private val OEM_POWER_SAVE_MANUFACTURERS = setOf("SHARP")
 /**
  * Android 端末の動作チェック（§10.5）を、現在の設定に応じた条件で組み立てる。
  * 権限・省電力除外の実判定と「直す」操作・素材は [AndroidSetupProbe] に委ね、結果を [HealthCheckItem] に写す。
- * UnifiedPush 系は受信のセットアップ手順（[AndroidReceiveSetupProvider]）を診断項目へ変換し、
+ * 受信経路は受信のセットアップ手順（[AndroidReceiveSetupProvider]）を診断項目へ変換し、
  * 修復手段は持たず [onOpenReceiveSetup] で受信のセットアップ画面へ誘導するだけにする。
  * 合否を持たない受信経路の計測（FCM の購読の状態を含む）は、項目とは別に [reports] で返す。
  */
@@ -183,7 +183,7 @@ class AndroidHealthChecker(
             label = "端末独自の省電力設定",
             state = HealthCheckState.INFO,
             detail = "この端末（${Build.MANUFACTURER}）には独自の省電力機能があります。" +
-                "受信が遅れる場合は端末の設定で Peranta と ntfy を省電力の対象外にしてください。",
+                "受信が遅れる場合は端末の設定で Peranta を省電力の対象外にしてください。",
         )
     }
 }

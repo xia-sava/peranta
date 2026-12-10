@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -28,6 +29,9 @@ import to.sava.peranta.receive.DeliveryRoute
 import to.sava.peranta.receive.FcmWakeRecord
 import to.sava.peranta.receive.PollCatchUpResult
 import to.sava.peranta.receive.PollTrigger
+import to.sava.peranta.ui.setup.FcmSetupState
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration
@@ -84,6 +88,12 @@ object PerantaFcm {
      */
     private val periodicWorkMutex = Mutex()
 
+    /**
+     * 待つ時間のうちに終わらず、FCM の中で続いている購読の数。終わったら（成功・失敗とも）減らす。受信のセットアップの
+     * 手順「FCM の購読」の状態（[setupState]）で、購読を依頼して結果を待っているかを見るのに使う。プロセスの中でだけ数える。
+     */
+    private val awaitedSubscriptions = AtomicInteger()
+
     @Volatile
     private var sharedSync: FcmSubscriptionSync? = null
 
@@ -94,7 +104,9 @@ object PerantaFcm {
     private fun subscriptionSync(appContext: Context): FcmSubscriptionSync =
         sharedSync ?: synchronized(this) {
             sharedSync ?: FcmSubscriptionSync(
-                operations = FirebaseFcmOperations(appContext, log) { what, block -> launchSubscriptionWork(what, block) },
+                operations = FirebaseFcmOperations(appContext, log, awaitedSubscriptions) { what, block ->
+                    launchSubscriptionWork(what, block)
+                },
                 record = SharedPreferencesFcmSubscriptionRecord(appContext),
                 desiredTopic = { pollReceiveTopicOf(androidConfigRepository(appContext).load()) },
                 isClosed = { PerantaReceive.isClosed },
@@ -124,9 +136,9 @@ object PerantaFcm {
     }
 
     /**
-     * 動作チェックの受信経路の計測に出す FCM の購読の状態（§10.5）を読む。購読すべき topic が無い端末と、
-     * Google Play 開発者サービスが無い端末では、購読の記録も自動の初期化も読まない。記録・自動の初期化を読めなかった
-     * ときはログに残し、読めなかったものとして返す。
+     * FCM の購読の状態（動作チェックの受信経路の計測（§10.5）と、受信のセットアップ（§10.6）の元）を読む。
+     * 購読すべき topic が無い端末と、Google Play 開発者サービスが無い端末では、購読の記録も自動の初期化も読まない。
+     * 記録・自動の初期化を読めなかったときはログに残し、読めなかったものとして返す。
      */
     internal suspend fun subscriptionStatus(context: Context): FcmSubscriptionStatus {
         val appContext = context.applicationContext
@@ -143,6 +155,37 @@ object PerantaFcm {
         }
         return FcmSubscriptionStatus.Expected(record, autoInitEnabled())
     }
+
+    /**
+     * 受信のセットアップの手順「FCM の購読」の状態（§10.6、[fcmSetupStateOf]）を読む。突き合わせの進み具合は、
+     * 購読の状態（記録）を読む前と後の 2 回読み、どちらかで進行中なら進行中として扱う。前だけでは、記録を読む間に
+     * 始まった購読し直し（記録を消してから購読する）を見落とし、後だけでは、記録を読んだあとで終わった突き合わせを
+     * 見落として、どちらも読んだ記録と合わせて未達と取り違える。
+     */
+    internal suspend fun setupState(context: Context): FcmSetupState {
+        val before = subscriptionProgress()
+        val status = subscriptionStatus(context)
+        val after = subscriptionProgress()
+        return fcmSetupStateOf(
+            status = status,
+            syncRunning = before.syncRunning || after.syncRunning,
+            awaitingSubscription = before.awaitingSubscription || after.awaitingSubscription,
+        )
+    }
+
+    /** 購読の進み具合。[syncRunning] は突き合わせが進行中か、[awaitingSubscription] は結果を待っている購読があるか。 */
+    private class SubscriptionProgress(val syncRunning: Boolean, val awaitingSubscription: Boolean)
+
+    /** 今の購読の進み具合を読む。 */
+    private fun subscriptionProgress(): SubscriptionProgress =
+        SubscriptionProgress(
+            syncRunning = isSubscriptionWorkRunning(),
+            awaitingSubscription = awaitedSubscriptions.get() > 0,
+        )
+
+    /** 購読のスコープで、突き合わせ・購読し直し・古い topic の解除などがまだ走っているか。 */
+    private fun isSubscriptionWorkRunning(): Boolean =
+        subscriptionScope.coroutineContext.job.children.any { it.isActive }
 
     /**
      * トークンの自動の初期化が有効か。FCM が保存した切り替えを読むため、ディスクの読み込みを伴いうるとして [ioDispatcher] で
@@ -310,17 +353,31 @@ object PerantaFcm {
 
     /**
      * FCM のトークンが新しくなったときに、購読済みの記録を消してから突き合わせを行う（topic の購読はトークンに
-     * 紐づくため、同じ topic でも購読し直す）。[RECEIVER_WAIT] だけ終わりを待ち、待ちきれなくても止めない。
+     * 紐づくため、同じ topic でも購読し直す。[launchResubscription]）。[RECEIVER_WAIT] だけ終わりを待ち、待ちきれなくても
+     * 止めない。
      */
     suspend fun onTokenRefreshed(context: Context) {
-        val appContext = context.applicationContext
-        val job = launchSubscriptionWork("token refresh") {
+        awaitWithinReceiverWait("token refresh", launchResubscription(context.applicationContext, "token refresh"))
+    }
+
+    /**
+     * 受信のセットアップの「購読をやり直す」（§10.6）。購読済みの記録を消してから突き合わせを行い、同じ topic でも
+     * 購読し直す（[launchResubscription]）。終わりは待たない。
+     */
+    fun resubscribe(context: Context) {
+        launchResubscription(context.applicationContext, "resubscribe")
+    }
+
+    /**
+     * 購読済みの記録を消してから突き合わせを行う処理を、購読のスコープで始める（[what] はログに出す名前）。
+     * 記録を消すので、続く突き合わせはあるべき topic を同じ topic でも購読し直す。
+     */
+    private fun launchResubscription(appContext: Context, what: String): Job =
+        launchSubscriptionWork(what) {
             val sync = subscriptionSync(appContext)
             sync.forgetSubscription()
             sync.reconcile()
         }
-        awaitWithinReceiverWait("token refresh", job)
-    }
 
     /**
      * すべての情報の消去の前半（§11）。受信を閉じた（[PerantaReceive.close]）あとに呼ぶ。進行中の購読の突き合わせを
@@ -380,11 +437,12 @@ object PerantaFcm {
 
 /**
  * Firebase の SDK による [FcmOperations]。[launchWork] は、時間内に終わらなかった操作があとで失敗したときの始末を、
- * 名前（ログに出す）を付けて始める。
+ * 名前（ログに出す）を付けて始める。[awaitedSubscriptions] は、時間内に終わらなかった購読を、終わるまで数える。
  */
 private class FirebaseFcmOperations(
     private val context: Context,
     private val log: Logger,
+    private val awaitedSubscriptions: AtomicInteger,
     private val launchWork: (what: String, block: suspend () -> Unit) -> Unit,
 ) : FcmOperations {
 
@@ -410,7 +468,7 @@ private class FirebaseFcmOperations(
         timeout: Duration,
         onLateFailure: suspend () -> Unit,
     ): FcmTaskResult =
-        runFcmTask("subscribe topic=${topicForLog(topic)}", timeout, onLateFailure) {
+        runFcmTask("subscribe topic=${topicForLog(topic)}", timeout, onLateFailure, awaitedSubscriptions) {
             FirebaseMessaging.getInstance().subscribeToTopic(topic)
         }
 
@@ -431,13 +489,14 @@ private class FirebaseFcmOperations(
     /**
      * FCM の操作 [start] を始めて、[timeout] まで終わりを待つ。失敗・時間切れはログに残す（[what] はログに出す操作の
      * 名前）。時間切れでも操作そのものは FCM の中で続くため、そのときだけ終わりを見届け（[watchLateOutcome]）、
-     * あとで失敗で終わったらログに残して [onLateFailure] を始める。
+     * あとで失敗で終わったらログに残して [onLateFailure] を始める。[lateCount] を渡すと、時間切れの操作を終わるまで数える。
      * 例外そのものは流さない。topic 名の検査の例外などは完全な topic を載せる（§11）。
      */
     private suspend fun runFcmTask(
         what: String,
         timeout: Duration,
         onLateFailure: (suspend () -> Unit)? = null,
+        lateCount: AtomicInteger? = null,
         start: () -> Task<*>,
     ): FcmTaskResult =
         try {
@@ -446,7 +505,7 @@ private class FirebaseFcmOperations(
                 FcmTaskResult.COMPLETED
             } else {
                 log.w { "fcm $what still pending after $timeout" }
-                watchLateOutcome(what, task, onLateFailure)
+                watchLateOutcome(what, task, onLateFailure, lateCount)
                 FcmTaskResult.PENDING
             }
         } catch (cancellation: CancellationException) {
@@ -456,16 +515,36 @@ private class FirebaseFcmOperations(
             FcmTaskResult.FAILED
         }
 
-    /** 時間内に終わらなかった [task] の終わりを見届け、失敗で終わったらログに残して [onLateFailure] を始める。 */
-    private fun watchLateOutcome(what: String, task: Task<*>, onLateFailure: (suspend () -> Unit)?) {
-        task.addOnCompleteListener(Runnable::run) { done ->
-            if (done.isSuccessful) {
-                log.i { "fcm $what finished after the wait" }
-                return@addOnCompleteListener
+    /**
+     * 時間内に終わらなかった [task] の終わりを見届け、失敗で終わったらログに残して [onLateFailure] を始める。
+     * [lateCount] があれば、見届け始めるときに増やし、終わったら（成功・失敗とも）減らす。見届けを始められなかった
+     * （完了の知らせの登録が例外で終わった）ときも減らし、減らすのは 1 回だけにする。
+     */
+    private fun watchLateOutcome(
+        what: String,
+        task: Task<*>,
+        onLateFailure: (suspend () -> Unit)?,
+        lateCount: AtomicInteger?,
+    ) {
+        val released = AtomicBoolean(false)
+        val release: () -> Unit = {
+            if (released.compareAndSet(false, true)) lateCount?.decrementAndGet()
+        }
+        lateCount?.incrementAndGet()
+        try {
+            task.addOnCompleteListener(Runnable::run) { done ->
+                release()
+                if (done.isSuccessful) {
+                    log.i { "fcm $what finished after the wait" }
+                    return@addOnCompleteListener
+                }
+                val failure = done.exception?.let(::failureForLog) ?: if (done.isCanceled) "canceled" else "failed"
+                log.w { "fcm $what failed after the wait ($failure)" }
+                onLateFailure?.let { launchWork("late $what failure", it) }
             }
-            val failure = done.exception?.let(::failureForLog) ?: if (done.isCanceled) "canceled" else "failed"
-            log.w { "fcm $what failed after the wait ($failure)" }
-            onLateFailure?.let { launchWork("late $what failure", it) }
+        } catch (error: RuntimeException) {
+            release()
+            throw error
         }
     }
 

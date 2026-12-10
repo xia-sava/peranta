@@ -78,7 +78,7 @@ class SetupOverviewTest {
         val items = listOf(
             health("nls", HealthCheckState.FAILING),
             health("self-battery", HealthCheckState.FAILING),
-            health(ReceiveSetupSteps.UNIFIED_PUSH_ID, HealthCheckState.FAILING),
+            health(ReceiveSetupSteps.FCM_ID, HealthCheckState.FAILING),
             health("post-notifications", HealthCheckState.PASS),
         )
         val row = rowOf(
@@ -139,19 +139,19 @@ class SetupOverviewTest {
         assertEquals("未達2件", row.detail)
     }
 
-    /** 未達が無く未確認（UNKNOWN）が残るなら未確認とし、受信テスト未実行を添える。 */
+    /** 未達が無く未確認（UNKNOWN）が残るなら未確認とし、未確認の手順がある旨を添える。 */
     @Test
     fun receiveUnknownWhenOnlyUnknownRemains() {
         val items = listOf(
-            setup("a", SetupStatus.DONE),
-            setup("b", SetupStatus.UNKNOWN),
+            setup(ReceiveSetupSteps.FCM_ID, SetupStatus.UNKNOWN),
+            setup(ReceiveSetupSteps.SELF_TEST_ID, SetupStatus.DONE),
         )
         val row = rowOf(
             overview(healthItems = emptyList(), hasReceiveSetup = true, receiveSetupItems = items),
             OVERVIEW_ROW_RECEIVE,
         )
         assertEquals(SetupOverviewStatus.UNKNOWN, row.status)
-        assertEquals("未確認（受信テスト未実行）", row.detail)
+        assertEquals("未確認の手順があります", row.detail)
     }
 
     /** 受信経路が全て充足なら達成。 */

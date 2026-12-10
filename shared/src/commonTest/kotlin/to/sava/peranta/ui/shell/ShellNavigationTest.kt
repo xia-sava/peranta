@@ -71,14 +71,14 @@ class ShellNavigationTest {
     /** 未達がすべて受信経路系なら受信のセットアップへ誘導する。 */
     @Test
     fun bannerTargetsReceiveSetupWhenAllReceivePath() {
-        val ids = setOf(ReceiveSetupSteps.UNIFIED_PUSH_ID, ReceiveSetupSteps.NTFY_BATTERY_ID)
+        val ids = setOf(ReceiveSetupSteps.FCM_ID, ReceiveSetupSteps.SELF_TEST_ID)
         assertEquals(ShellDestination.ReceiveSetup, setupBannerTarget(ids))
     }
 
     /** 受信経路系と権限系が混在するなら動作チェックへ誘導する。 */
     @Test
     fun bannerTargetsHealthCheckWhenMixed() {
-        val ids = setOf(ReceiveSetupSteps.UNIFIED_PUSH_ID, "nls")
+        val ids = setOf(ReceiveSetupSteps.FCM_ID, "nls")
         assertEquals(ShellDestination.HealthCheck, setupBannerTarget(ids))
     }
 
