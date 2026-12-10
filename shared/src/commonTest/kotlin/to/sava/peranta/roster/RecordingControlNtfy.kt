@@ -12,7 +12,7 @@ import to.sava.peranta.net.NtfyEvent
 
 /**
  * ロスター系テスト用の [NtfyClient]。fetchHistory は与えた履歴（または例外）を返し、
- * publish は宛先・本文・キャッシュ指定を記録する。
+ * publish は宛先・本文・キャッシュ指定を記録し、メッセージ id を返さない（null）。
  * [historyDelayMillis] を指定すると、タイムアウト検証用に応答前に遅延する。
  */
 class RecordingControlNtfy(
@@ -28,8 +28,9 @@ class RecordingControlNtfy(
 
     val published = mutableListOf<Published>()
 
-    override suspend fun publish(topic: String, body: String, cache: Boolean) {
+    override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
         published.add(Published(topic, body, cache))
+        return null
     }
 
     override fun subscribe(topic: String): Flow<NtfyEvent> = emptyFlow()

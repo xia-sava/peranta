@@ -172,15 +172,19 @@ internal fun periodicWakeRecordOf(startedAtEpochMillis: Long, result: PollCatchU
  * 予約する。
  * 取得が終わった時点で、起こされた 1 回を受信経路の計測として記録する（[recordWake]、§3.2「受信経路の計測」）。
  * 待ちきれなかった取得も、終わった時点で記録する。
+ * 取得が終わった時点で、きっかけと結果を [onCatchUpFinished] へ渡す。予約と記録より先に渡す。
  *
  * @param catchUp きっかけで取りに行く。想定外の例外で終わったときは null を返す。
  * @param recordWake 起こされた 1 回を記録する。記録の失敗はこの中でログに残し、例外を投げない。
+ * @param onCatchUpFinished 取得が終わったときに、きっかけと結果（想定外の例外で終わったときは null）を受け取る。
+ *   受信テストの判定（[PerantaSelfTest.onPollWakeFinished]、§10.5）に使う。例外を投げない。
  */
 internal class PollWake(
     private val scope: CoroutineScope,
     private val catchUp: suspend (PollTrigger) -> PollCatchUpResult?,
     private val scheduleRetry: suspend () -> Unit,
     private val recordWake: suspend (FcmWakeRecord) -> Unit,
+    private val onCatchUpFinished: (PollTrigger, PollCatchUpResult?) -> Unit,
     private val wait: Duration = RECEIVER_WAIT,
     private val log: Logger = Logger.withTag("PollWake"),
     private val now: () -> Long = ::nowEpochMillis,
@@ -193,6 +197,7 @@ internal class PollWake(
         val startedAt = now()
         val running = scope.async {
             catchUp(trigger).also { result ->
+                onCatchUpFinished(trigger, result)
                 if (pollCatchUpNeedsRetry(result)) scheduleRetry()
                 recordWake(wakeRecordOf(trigger, delivery, startedAt, result))
             }

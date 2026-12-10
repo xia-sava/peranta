@@ -1,6 +1,7 @@
 package to.sava.peranta.autostart
 
 import to.sava.peranta.DesktopSelfTest
+import to.sava.peranta.net.SELF_TEST_TIMEOUT
 import to.sava.peranta.net.SelfTestResult
 import to.sava.peranta.net.SelfTestStatus
 import to.sava.peranta.ui.HealthCheckItem
@@ -95,9 +96,10 @@ private fun selfTestDetailOf(status: SelfTestStatus): String = when (status) {
 }
 
 /** [SelfTestResult] の結末ごとの事実記述と対処案内。 */
-private fun selfTestResultDetail(result: SelfTestResult): String = selfTestResultFact(result) + when (result) {
-    SelfTestResult.Delivered -> ""
-    SelfTestResult.Timeout -> "ネットワークと購読接続の状態を確認して再実行してください。"
-    is SelfTestResult.PublishRejected -> "アクセストークンとサーバ設定を確認してください。"
-    SelfTestResult.PublishFailed -> "サーバ設定とネットワークを確認してください。"
-}
+private fun selfTestResultDetail(result: SelfTestResult): String =
+    selfTestResultFact(result, SELF_TEST_TIMEOUT) + when (result) {
+        SelfTestResult.Delivered -> ""
+        SelfTestResult.Timeout -> "ネットワークと購読接続の状態を確認して再実行してください。"
+        is SelfTestResult.PublishRejected -> "アクセストークンとサーバ設定を確認してください。"
+        SelfTestResult.PublishFailed -> "サーバ設定とネットワークを確認してください。"
+    }

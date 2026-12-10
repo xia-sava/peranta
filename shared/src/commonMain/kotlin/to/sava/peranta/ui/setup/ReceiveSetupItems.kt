@@ -1,6 +1,7 @@
 package to.sava.peranta.ui.setup
 
 import to.sava.peranta.net.EndpointServerMatch
+import to.sava.peranta.net.FCM_SELF_TEST_TIMEOUT
 import to.sava.peranta.net.SelfTestResult
 import to.sava.peranta.net.SelfTestStatus
 import to.sava.peranta.ui.FixAid
@@ -267,10 +268,10 @@ private fun selfTestDetailOf(status: SelfTestStatus, credentialProof: NtfyCreden
 
 private fun selfTestResultDetail(result: SelfTestResult, credentialProof: NtfyCredentialProof): String =
     when (result) {
-        SelfTestResult.Delivered -> selfTestResultFact(result)
+        SelfTestResult.Delivered -> selfTestResultFact(result, FCM_SELF_TEST_TIMEOUT)
         SelfTestResult.Timeout -> selfTestTimeoutDetail(credentialProof)
         is SelfTestResult.PublishRejected, SelfTestResult.PublishFailed ->
-            selfTestResultFact(result) + "${SELF_TEST_REVIEW_RANGE}を確認してください。"
+            selfTestResultFact(result, FCM_SELF_TEST_TIMEOUT) + "${SELF_TEST_REVIEW_RANGE}を確認してください。"
     }
 
 /**
@@ -278,7 +279,7 @@ private fun selfTestResultDetail(result: SelfTestResult, credentialProof: NtfyCr
  * 古いまま購読できていない見込みが高いため、その手順へ絞って案内する。
  */
 private fun selfTestTimeoutDetail(credentialProof: NtfyCredentialProof): String {
-    val sent = selfTestResultFact(SelfTestResult.Timeout)
+    val sent = selfTestResultFact(SelfTestResult.Timeout, FCM_SELF_TEST_TIMEOUT)
     if (credentialProof != NtfyCredentialProof.STALE) {
         return sent + "${SELF_TEST_REVIEW_RANGE}を確認してください。"
     }

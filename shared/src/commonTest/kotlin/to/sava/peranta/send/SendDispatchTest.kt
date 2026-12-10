@@ -211,9 +211,10 @@ class SendDispatchTest {
 
         val published = mutableListOf<String>()
 
-        override suspend fun publish(topic: String, body: String, cache: Boolean) {
+        override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
             onPublish(topic)
             published.add(topic)
+            return null
         }
 
         override fun subscribe(topic: String): Flow<NtfyEvent> = emptyFlow()

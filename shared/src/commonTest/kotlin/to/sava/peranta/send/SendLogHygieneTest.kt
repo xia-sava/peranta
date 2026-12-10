@@ -152,7 +152,7 @@ class SendLogHygieneTest {
         override val connectionState: StateFlow<NtfyConnectionState> =
             MutableStateFlow(NtfyConnectionState.DISCONNECTED).asStateFlow()
 
-        override suspend fun publish(topic: String, body: String, cache: Boolean) {
+        override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
             throw NtfyPublishException(status, "publish rejected")
         }
 
@@ -167,7 +167,7 @@ class SendLogHygieneTest {
         override val connectionState: StateFlow<NtfyConnectionState> =
             MutableStateFlow(NtfyConnectionState.DISCONNECTED).asStateFlow()
 
-        override suspend fun publish(topic: String, body: String, cache: Boolean) {
+        override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
             throw failure
         }
 

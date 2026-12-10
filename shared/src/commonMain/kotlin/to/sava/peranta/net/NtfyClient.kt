@@ -29,8 +29,11 @@ interface NtfyClient {
      * [cache] が true のときは `Cache` ヘッダを付けず、サーバの `cache-duration`（§9）に従って保持させる。
      * false のときは `Cache: no` を付け、サーバに残さない。
      * 優先度は宛先に依らず [NTFY_PUBLISH_PRIORITY] とし、ntfy に FCM へ high で送らせる（§9）。
+     *
+     * ntfy が応答で返したメッセージ id を返す。応答から id を読めなければ、publish は成功として null を返す。
+     * 受け付けられなかったときは例外を投げる。
      */
-    suspend fun publish(topic: String, body: String, cache: Boolean = true)
+    suspend fun publish(topic: String, body: String, cache: Boolean = true): String?
 
     /**
      * [topic] を WebSocket 購読し、本文イベントのみを流す。

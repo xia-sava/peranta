@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
 import to.sava.peranta.config.PerantaConfig
 import to.sava.peranta.model.PerantaJson
+import to.sava.peranta.platform.failureForLog
 import to.sava.peranta.platform.topicForLog
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -58,7 +59,7 @@ class KtorNtfyClient(
     private val _connectionState = MutableStateFlow(NtfyConnectionState.DISCONNECTED)
     override val connectionState: StateFlow<NtfyConnectionState> = _connectionState.asStateFlow()
 
-    override suspend fun publish(topic: String, body: String, cache: Boolean) {
+    override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
         val response: HttpResponse = httpClient.post(httpUrl(topic)) {
             config.accessToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
             if (!cache) header("Cache", "no")
@@ -69,6 +70,30 @@ class KtorNtfyClient(
             throw NtfyPublishException(response.status.value, "publish failed: ${response.status}")
         }
         log.d { "published to ${topicForLog(topic)} (${body.length} bytes)" }
+        return publishedMessageIdOf(response)
+    }
+
+    /**
+     * publish の応答（ntfy が受け付けたメッセージの JSON）から、メッセージ id を読む。本文を読めない・JSON として
+     * 解釈できない・id が無いときは、ログに残して null を返す。
+     */
+    private suspend fun publishedMessageIdOf(response: HttpResponse): String? {
+        val text = try {
+            response.bodyAsText()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            // 例外そのものは流さない。ktor の例外メッセージには接続先 URL（＝完全な topic）が載る（§11）。
+            log.w { "failed to read ntfy publish response (${failureForLog(error)})" }
+            return null
+        }
+        val message = runCatching { PerantaJson.decodeFromString<NtfyWsMessage>(text) }
+            .onFailure { log.w { "failed to parse ntfy publish response (${it::class.simpleName})" } }
+            .getOrNull()
+            ?: return null
+        return message.id
+            ?.takeIf { it.isNotBlank() }
+            .also { id -> if (id == null) log.w { "ntfy publish response has no message id" } }
     }
 
     override suspend fun fetchHistory(topic: String, since: String): List<NtfyEvent> {

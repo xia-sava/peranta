@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 
 /**
- * テスト用の [NtfyClient]。subscribe は与えた Flow をそのまま返し、publish は記録する。
+ * テスト用の [NtfyClient]。subscribe は与えた Flow をそのまま返し、publish は記録してメッセージ id を返さない（null）。
  * fetchHistory は要求（topic と since）を [historyRequests] へ記録し、[respondHistory] で積んだ応答を
  * 積んだ順に 1 つずつ返す。積んだ応答が尽きたら空を返す。
  */
@@ -35,8 +35,9 @@ class FakeNtfyClient(
         historyResponses.addLast(response)
     }
 
-    override suspend fun publish(topic: String, body: String, cache: Boolean) {
+    override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
         published.add(Published(topic, body, cache))
+        return null
     }
 
     override fun subscribe(topic: String): Flow<NtfyEvent> = events

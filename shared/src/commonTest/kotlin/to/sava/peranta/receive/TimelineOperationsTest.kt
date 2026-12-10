@@ -86,10 +86,10 @@ class TimelineOperationsTest {
         private val events: MutableList<String>,
         private val publishFailure: Throwable?,
     ) : NtfyClient by delegate {
-        override suspend fun publish(topic: String, body: String, cache: Boolean) {
+        override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
             events.add("publish:$topic")
             publishFailure?.let { throw it }
-            delegate.publish(topic, body, cache)
+            return delegate.publish(topic, body, cache)
         }
     }
 

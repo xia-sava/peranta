@@ -16,8 +16,15 @@ import kotlin.time.Duration.Companion.seconds
 /** 自己疎通テストのマーカー接頭辞。これで始まるメッセージは受信パイプラインに入れない。 */
 const val SELF_TEST_MARKER_PREFIX: String = "peranta-selftest:"
 
-/** マーカー到達を待つ時間。ntfy の即時配信は通常 1〜2 秒で届く。 */
+/** マーカーの到達を待つ時間の既定（Desktop、WebSocket の購読で受け取る）。ntfy の即時配信は通常 1〜2 秒で届く。 */
 val SELF_TEST_TIMEOUT: Duration = 5.seconds
+
+/**
+ * Android でマーカーの到達を待つ時間（§10.5）。マーカーの publish で FCM に起こされた取得が終わるまでを待つため、
+ * FCM の配送・取得・元メッセージが取得結果に無かったときの 1 秒後の取り直し（§3.2「FCM 経由」）を見込む。
+ * マーカーはサーバに残さないため、取り直しは毎回起きる。
+ */
+val FCM_SELF_TEST_TIMEOUT: Duration = 10.seconds
 
 /** 1 回のテストの結末。 */
 sealed interface SelfTestResult {
@@ -35,8 +42,12 @@ sealed interface SelfTestStatus {
 }
 
 /**
- * 自己疎通テストのプローブ中核。自分のエンドポイント topic へ平文マーカーを publish し、
- * UnifiedPush の onMessage で横取りされたマーカーの到達を待って結果を分類する。
+ * 自己疎通テストのプローブ中核。自分の受信 topic へ平文マーカーを publish し、マーカーの到達を [timeout] まで待って
+ * 結果を分類する。到達は次のどちらかで確かめる。
+ * - 受け口が受け取ったメッセージをマーカーとして横取りする（[consumeMarker]。Desktop の WebSocket の購読）。
+ * - 呼び出し側が、publish の応答にあったマーカーのメッセージ id（[awaitedMessageId]）で到達を確かめる
+ *   （[confirmArrival]。Android の FCM で起こされた取得）。
+ *
  * 復号・タイムライン追記・OS 通知は一切経由しない。マーカーは後から読まれる必要が無いため、
  * サーバに残さない（`cache = false`）。
  */
@@ -50,10 +61,20 @@ class SelfTestProbe(
     private val _status = MutableStateFlow<SelfTestStatus>(SelfTestStatus.NotRun)
     val status: StateFlow<SelfTestStatus> = _status.asStateFlow()
 
-    private class Pending(val nonce: String, val arrival: CompletableDeferred<Unit>)
+    /**
+     * 待機中のマーカー。[messageId] は publish の応答にあったメッセージ id で、応答を受け取るまでと、応答から id を
+     * 読めなかったときは null。
+     */
+    private class Pending(val nonce: String, val arrival: CompletableDeferred<Unit>, val messageId: String? = null)
 
     @Volatile
     private var pending: Pending? = null
+
+    /**
+     * 待機中のマーカーのメッセージ id（publish の応答にあったもの）。待機中のマーカーが無い・応答をまだ受け取っていない・
+     * 応答から id を読めなかったときは null。
+     */
+    val awaitedMessageId: String? get() = pending?.messageId
 
     /**
      * テストを 1 回実行する。実行中に再度呼ばれた場合は開始せず、状態を壊さないまま
@@ -71,7 +92,8 @@ class SelfTestProbe(
 
         try {
             val result = try {
-                ntfy.publish(topic, SELF_TEST_MARKER_PREFIX + nonce, cache = false)
+                val messageId = ntfy.publish(topic, SELF_TEST_MARKER_PREFIX + nonce, cache = false)
+                pending = Pending(nonce, arrival, messageId)
                 if (withTimeoutOrNull(timeout) { arrival.await() } != null) {
                     SelfTestResult.Delivered
                 } else {
@@ -112,5 +134,19 @@ class SelfTestProbe(
             log.d { "self-test marker discarded (no matching pending)" }
         }
         return true
+    }
+
+    /**
+     * メッセージ id が [messageId] のマーカーが届いたものとして、待機中のマーカーを到達で完了させる。
+     * 待機中のマーカーのメッセージ id（[awaitedMessageId]）と違うとき・待機中のマーカーが無いときは何もしない。
+     */
+    fun confirmArrival(messageId: String) {
+        val current = pending
+        if (current == null || current.messageId != messageId) {
+            log.d { "self-test arrival discarded (no matching pending)" }
+            return
+        }
+        current.arrival.complete(Unit)
+        log.d { "self-test arrival confirmed by message id" }
     }
 }

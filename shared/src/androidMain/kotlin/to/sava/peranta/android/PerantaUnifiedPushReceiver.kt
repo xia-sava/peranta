@@ -11,6 +11,7 @@ import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.MessagingReceiver
 import org.unifiedpush.android.connector.data.PushEndpoint
 import org.unifiedpush.android.connector.data.PushMessage
+import to.sava.peranta.net.SELF_TEST_MARKER_PREFIX
 
 /**
  * UnifiedPush のブロードキャストを受ける受信口（§3.2）。
@@ -54,11 +55,13 @@ class PerantaUnifiedPushReceiver : MessagingReceiver() {
     /**
      * 到達メッセージ（暗号文 Envelope）を受信中核へ渡す。
      * 復号成功なら [PerantaReceive] が OS 通知を表示し、失敗ならエラーとして記録する。
+     * 受信テストのマーカー（§10.5）は、受信テストの到達に数えずに捨てる。受信テストは FCM で起こされた取得で
+     * 判定する（[PerantaSelfTest]）。
      */
     override fun onMessage(context: Context, message: PushMessage, instance: String) {
         val appContext = context.applicationContext
         val rawMessage = message.content.decodeToString()
-        if (PerantaSelfTest.consumeMarker(rawMessage)) return
+        if (rawMessage.startsWith(SELF_TEST_MARKER_PREFIX)) return
         val pendingResult = goAsync()
         scope.launch {
             try {

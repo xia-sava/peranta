@@ -37,9 +37,9 @@ class PresenceAnnouncerTest {
     private class FailableNtfy(private val delegate: RecordingControlNtfy) : NtfyClient by delegate {
         var failure: Throwable? = null
 
-        override suspend fun publish(topic: String, body: String, cache: Boolean) {
+        override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
             failure?.let { throw it }
-            delegate.publish(topic, body, cache)
+            return delegate.publish(topic, body, cache)
         }
     }
 

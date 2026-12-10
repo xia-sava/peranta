@@ -110,6 +110,7 @@ object PerantaFcm {
                 catchUp = { trigger -> catchUp(appContext, trigger, DeliveryRoute.FCM) },
                 scheduleRetry = { scheduleCatchUpWork(appContext) },
                 recordWake = { record -> recordWake(appContext, record) },
+                onCatchUpFinished = PerantaSelfTest::onPollWakeFinished,
             ).also { sharedWake = it }
         }
 
@@ -160,7 +161,8 @@ object PerantaFcm {
      * FCM（または debug ビルド限定の受け口）に起こされたときに、[trigger] をきっかけに受信 topic を取りに行く
      * （[PollWake.handle]）。[delivery] は FCM の配送の情報で、FCM 以外から起こされたときは null。
      * 受け取ったメッセージは、どちらから起こされても FCM の経路（[DeliveryRoute.FCM]）として受信経路の計測に記録する
-     * （§3.2「受信経路の計測」）。
+     * （§3.2「受信経路の計測」）。取得が終わったら、どちらから起こされても、きっかけと結果を受信テストの判定へ渡す
+     * （[PerantaSelfTest.onPollWakeFinished]、§10.5）。
      */
     suspend fun handleWake(context: Context, trigger: PollTrigger, delivery: FcmDelivery?) {
         pollWake(context.applicationContext).handle(trigger, delivery)

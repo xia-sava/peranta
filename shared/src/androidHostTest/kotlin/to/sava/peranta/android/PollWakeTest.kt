@@ -31,8 +31,9 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * FCM で起こされたときの待ちと予約と、起こされた 1 回の受信経路の計測の記録（[PollWake]・[wakeRecordOf]・
- * [periodicWakeRecordOf]）と、計測を記録するかの判断（[deliveryRecordingEnabled]）と、取りに行く前後の判断
+ * FCM で起こされたときの待ちと予約と、取得が終わったときのきっかけと結果の受け渡しと、起こされた 1 回の受信経路の計測の
+ * 記録（[PollWake]・[wakeRecordOf]・[periodicWakeRecordOf]）と、計測を記録するかの判断（[deliveryRecordingEnabled]）と、
+ * 取りに行く前後の判断
  * （[pollReceiveTopicOf]・[pollReceiveGate]・[pollReceiveTopicUnlessClosed]・[pollDeliveryBlocker]・
  * [pollCatchUpNeedsRetry]・[staleTopicAfterCatchUp]）と、定期取得の仕事の登録・取り消しの判断
  * （[periodicCatchUpActionOf]）を検証する（§3.2「FCM 経由」・§11）。
@@ -70,7 +71,10 @@ class PollWakeTest {
         receivedAtEpochMillis = 1_764_000_002_000L,
     )
 
-    /** 取得を [takes] だけかけて [result] で終える [PollWake] と、予約の回数・取得が終わったか・記録を持つ。 */
+    /**
+     * 取得を [takes] だけかけて [result] で終える [PollWake] と、予約の回数・取得が終わったか・記録・取得が終わったときに
+     * 渡されたきっかけと結果を持つ。
+     */
     private class Harness(
         scope: CoroutineScope,
         takes: Duration,
@@ -81,6 +85,7 @@ class PollWakeTest {
         var scheduled = 0
         var catchUpFinished = false
         val recorded = mutableListOf<FcmWakeRecord>()
+        val finished = mutableListOf<Pair<PollTrigger, PollCatchUpResult?>>()
         val wake = PollWake(
             scope = scope,
             catchUp = {
@@ -90,6 +95,7 @@ class PollWakeTest {
             },
             scheduleRetry = { scheduled++ },
             recordWake = { recorded += it },
+            onCatchUpFinished = { trigger, finishedResult -> finished += trigger to finishedResult },
             wait = wait,
             now = now,
         )
@@ -269,6 +275,38 @@ class PollWakeTest {
             PollReceiveGate.NotConfigured to PeriodicCatchUpAction.CANCEL,
             PollReceiveGate.Closed to PeriodicCatchUpAction.NONE,
         ).forEach { (gate, action) -> assertEquals(action, periodicCatchUpActionOf(gate), "gate=$gate") }
+    }
+
+    /** 待つ時間のうちに終わった取得は、終わった時点で 1 回だけ、きっかけと結果を渡す（受信テストの判定に使う）。 */
+    @Test
+    fun reportsTriggerAndResultWhenCatchUpFinishes() = runTest {
+        val scope = processScope()
+        val harness = Harness(scope, takes = 1.seconds, result = fetched, wait = wait)
+        val trigger = PollTrigger(topic = current, messageEpochSeconds = 100L, messageId = "MarkerMsg001")
+
+        harness.wake.handle(trigger, delivery = fcmDelivery)
+
+        assertEquals(listOf<Pair<PollTrigger, PollCatchUpResult?>>(trigger to fetched), harness.finished)
+        scope.cancel()
+    }
+
+    /**
+     * 待つ時間を過ぎた取得も、待ちを打ち切った時点ではなく、取得が終わった時点で渡す。想定外の例外で終わった
+     * 取得（null）も、その結果のまま渡す。
+     */
+    @Test
+    fun reportsTriggerAndResultAfterWaitTimesOut() = runTest {
+        val scope = processScope()
+        val harness = Harness(scope, takes = 20.seconds, result = null, wait = wait)
+        val trigger = PollTrigger(messageId = "MarkerMsg001")
+
+        harness.wake.handle(trigger, delivery = null)
+        assertTrue(harness.finished.isEmpty())
+
+        advanceUntilIdle()
+
+        assertEquals(listOf<Pair<PollTrigger, PollCatchUpResult?>>(trigger to null), harness.finished)
+        scope.cancel()
     }
 
     /** 取得が想定外の例外で終わった（null）1 回も、失敗として記録する。 */

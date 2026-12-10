@@ -343,7 +343,7 @@ class CommandSenderTest {
         private val delegate: RecordingControlNtfy,
         private val failure: Throwable,
     ) : NtfyClient by delegate {
-        override suspend fun publish(topic: String, body: String, cache: Boolean) {
+        override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
             throw failure
         }
     }

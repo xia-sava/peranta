@@ -6,7 +6,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import to.sava.peranta.platform.RecordingLogWriter
@@ -14,10 +16,16 @@ import to.sava.peranta.platform.recordingLogger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
-/** publish は成功するが購読側でマーカーを注入して到達を検証する共通フェイク。 */
-private class SelfTestFakeNtfy : NtfyClient {
+/**
+ * publish は成功するが購読側でマーカーを注入して到達を検証する共通フェイク。
+ * publish は [messageId] を、ntfy が応答で返したメッセージ id として返す。
+ */
+private class SelfTestFakeNtfy(private val messageId: String? = null) : NtfyClient {
     override val connectionState =
         MutableStateFlow(NtfyConnectionState.SUBSCRIBED).asStateFlow()
 
@@ -25,8 +33,9 @@ private class SelfTestFakeNtfy : NtfyClient {
 
     val published = mutableListOf<Published>()
 
-    override suspend fun publish(topic: String, body: String, cache: Boolean) {
+    override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
         published.add(Published(topic, body, cache))
+        return messageId
     }
 
     override fun subscribe(topic: String): Flow<NtfyEvent> = emptyFlow()
@@ -37,7 +46,7 @@ private class RejectingNtfy(private val status: Int) : NtfyClient {
     override val connectionState =
         MutableStateFlow(NtfyConnectionState.DISCONNECTED).asStateFlow()
 
-    override suspend fun publish(topic: String, body: String, cache: Boolean) {
+    override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
         throw NtfyPublishException(status, "rejected")
     }
 
@@ -49,12 +58,15 @@ private class FailingNtfy(private val failureMessage: String = "boom") : NtfyCli
     override val connectionState =
         MutableStateFlow(NtfyConnectionState.DISCONNECTED).asStateFlow()
 
-    override suspend fun publish(topic: String, body: String, cache: Boolean) {
+    override suspend fun publish(topic: String, body: String, cache: Boolean): String? {
         throw IllegalStateException(failureMessage)
     }
 
     override fun subscribe(topic: String): Flow<NtfyEvent> = emptyFlow()
 }
+
+/** ntfy のメッセージ id の形（英数字 12 文字）をした、publish の応答の id。 */
+private const val MARKER_MESSAGE_ID = "MarkerMsg001"
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SelfTestProbeTest {
@@ -187,5 +199,97 @@ class SelfTestProbeTest {
         probe.consumeMarker("peranta-selftest:N")
         job.await()
         assertEquals(SelfTestStatus.Done(SelfTestResult.Delivered, 7L), probe.status.value)
+    }
+
+    /** 待機中は、publish の応答にあったメッセージ id を待機中のマーカーの id として示し、終われば示さないこと。 */
+    @Test
+    fun awaitedMessageIdIsPublishedIdWhileRunning() = runTest {
+        val probe = SelfTestProbe(nonceGen = { "N" })
+        assertNull(probe.awaitedMessageId)
+
+        val job = async { probe.run(SelfTestFakeNtfy(messageId = MARKER_MESSAGE_ID), "t") }
+        runCurrent()
+        assertEquals(MARKER_MESSAGE_ID, probe.awaitedMessageId)
+
+        advanceUntilIdle()
+        job.await()
+        assertNull(probe.awaitedMessageId)
+    }
+
+    /** 応答から id を読めなかった publish（null）では、待機中でもマーカーの id を示さないこと。 */
+    @Test
+    fun awaitedMessageIdIsAbsentWhenPublishReturnedNoId() = runTest {
+        val probe = SelfTestProbe(nonceGen = { "N" })
+        val job = async { probe.run(SelfTestFakeNtfy(messageId = null), "t") }
+        runCurrent()
+
+        assertEquals(SelfTestStatus.Running, probe.status.value)
+        assertNull(probe.awaitedMessageId)
+
+        advanceUntilIdle()
+        assertEquals(SelfTestResult.Timeout, job.await())
+    }
+
+    /** 待機中のマーカーの id で到達を確かめると、run は Delivered を返して Done に至ること。 */
+    @Test
+    fun confirmArrivalWithAwaitedIdYieldsDelivered() = runTest {
+        val probe = SelfTestProbe(nonceGen = { "N" }, now = { 42L })
+        val job = async { probe.run(SelfTestFakeNtfy(messageId = MARKER_MESSAGE_ID), "t") }
+        runCurrent()
+
+        probe.confirmArrival(MARKER_MESSAGE_ID)
+
+        assertEquals(SelfTestResult.Delivered, job.await())
+        assertEquals(SelfTestStatus.Done(SelfTestResult.Delivered, 42L), probe.status.value)
+    }
+
+    /** 待機中のマーカーの id と違う id で到達を確かめても完了させず、時間経過で Timeout になること。 */
+    @Test
+    fun confirmArrivalWithOtherIdIsIgnored() = runTest {
+        val probe = SelfTestProbe(nonceGen = { "N" })
+        val job = async { probe.run(SelfTestFakeNtfy(messageId = MARKER_MESSAGE_ID), "t") }
+        runCurrent()
+
+        probe.confirmArrival("OtherMsg0001")
+        runCurrent()
+        assertEquals(SelfTestStatus.Running, probe.status.value)
+
+        advanceUntilIdle()
+        assertEquals(SelfTestResult.Timeout, job.await())
+    }
+
+    /** 待機中のマーカーが無いときに到達を確かめても、状態を変えないこと。 */
+    @Test
+    fun confirmArrivalWithoutPendingDoesNothing() {
+        val probe = SelfTestProbe()
+
+        probe.confirmArrival(MARKER_MESSAGE_ID)
+
+        assertEquals(SelfTestStatus.NotRun, probe.status.value)
+    }
+
+    /** 既定（Desktop）の待ち時間は 5 秒で、5 秒たったところで Timeout になること。 */
+    @Test
+    fun defaultTimeoutIsFiveSeconds() = runTest {
+        val probe = SelfTestProbe()
+
+        assertEquals(SelfTestResult.Timeout, probe.run(SelfTestFakeNtfy(), "t"))
+        assertEquals(5.seconds, SELF_TEST_TIMEOUT)
+        assertEquals(SELF_TEST_TIMEOUT.inWholeMilliseconds, currentTime)
+    }
+
+    /** Android の待ち時間（10 秒）を渡したプローブは、既定の 5 秒を過ぎても待ち続け、10 秒たったところで Timeout になること。 */
+    @Test
+    fun fcmTimeoutWaitsTenSeconds() = runTest {
+        val probe = SelfTestProbe(timeout = FCM_SELF_TEST_TIMEOUT)
+        val job = async { probe.run(SelfTestFakeNtfy(messageId = MARKER_MESSAGE_ID), "t") }
+
+        advanceTimeBy(FCM_SELF_TEST_TIMEOUT - 1.milliseconds)
+        runCurrent()
+        assertEquals(SelfTestStatus.Running, probe.status.value)
+
+        assertEquals(SelfTestResult.Timeout, job.await())
+        assertEquals(10.seconds, FCM_SELF_TEST_TIMEOUT)
+        assertEquals(FCM_SELF_TEST_TIMEOUT.inWholeMilliseconds, currentTime)
     }
 }

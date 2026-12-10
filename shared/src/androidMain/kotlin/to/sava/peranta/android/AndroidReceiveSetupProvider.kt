@@ -26,7 +26,7 @@ class AndroidReceiveSetupProvider(context: Context) : SetupItemsProvider {
             upRegistered = probe.upRegistered(config),
             ntfyBatteryIgnored = probe.ntfyBatteryIgnored(),
             selfTestStatus = PerantaSelfTest.status.value,
-            selfTestRunnable = config.unifiedPushEndpoint != null && !config.accessToken.isNullOrBlank(),
+            selfTestRunnable = pollReceiveTopicOf(config) != null,
             ntfyServerAids = probe.ntfyServerAids(config),
             ntfyCredentialAids = probe.ntfyCredentialAids(config),
             onInstallNtfy = probe::openNtfyInStore,

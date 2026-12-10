@@ -291,9 +291,8 @@ object PerantaReceive {
             persistSensitiveHistory = config.persistSensitiveHistory,
             onItemAppended = { item -> onAppended(appContext, presenter, item) },
             onItemUpdated = { previous, updated -> onUpdated(appContext, presenter, previous, updated) },
-            // 受信テストのマーカー（§10.5）は、どの経路から渡っても復号の前に捨てる。到達として数えるのは
-            // UnifiedPush の受け口（ここへ渡す前に横取りする）だけで、ここでは数えない。受信テストは ntfy アプリ経由の
-            // 配送を確かめるもので、FCM 経由で取りに行ったマーカーで合格にしないため。
+            // 受信テストのマーカー（§10.5）は、どの経路から渡っても復号の前に捨て、到達には数えない。受信テストは
+            // マーカーの publish で FCM に起こされた取得の結果で判定する（PerantaSelfTest）。
             interceptRawMessage = { rawMessage -> rawMessage.startsWith(SELF_TEST_MARKER_PREFIX) },
             commandAcknowledger = publishingCommandAcknowledger(cipher, KtorNtfyClient(config, httpClient)),
             onCommandAck = { ack -> ackTracker(appContext).onAck(ack) },

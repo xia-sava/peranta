@@ -20,13 +20,16 @@ class KtorNtfyClientPublishTest {
         config: PerantaConfig,
         status: HttpStatusCode = HttpStatusCode.OK,
         captured: MutableList<HttpRequestData> = mutableListOf(),
+        body: String = "",
     ): KtorNtfyClient {
         val engine = MockEngine { request ->
             captured.add(request)
-            respond(content = "", status = status)
+            respond(content = body, status = status)
         }
         return KtorNtfyClient(config, HttpClient(engine))
     }
+
+    private val config = PerantaConfig(host = "h", useTls = false, port = 80, accessToken = "tok")
 
     /** publish は http スキーム・host:port の権威部で URL を組み、認証ヘッダと本文を送る。 */
     @Test
@@ -125,5 +128,28 @@ class KtorNtfyClientPublishTest {
         )
         val error = assertFailsWith<NtfyPublishException> { client.publish("t", "b") }
         assertEquals(500, error.status)
+    }
+
+    /** publish は、ntfy が応答で返したメッセージの JSON から、メッセージ id を返す。 */
+    @Test
+    fun publishReturnsMessageIdFromResponse() = runTest {
+        val response = """{"id":"hwQ2YpKdmg6x","time":1764000000,"expires":1764086400,"event":"message",""" +
+            """"topic":"t","message":"b"}"""
+        val client = clientFor(config, body = response)
+
+        assertEquals("hwQ2YpKdmg6x", client.publish("t", "b", cache = false))
+    }
+
+    /** 応答から id を読めない（本文が空・JSON でない・id が無い・id が空）ときも、publish は成功として null を返す。 */
+    @Test
+    fun publishReturnsNullWhenResponseHasNoId() = runTest {
+        listOf(
+            "",
+            "not json",
+            """{"time":1764000000,"event":"message","topic":"t","message":"b"}""",
+            """{"id":"","event":"message"}""",
+        ).forEach { response ->
+            assertNull(clientFor(config, body = response).publish("t", "b"), "response=$response")
+        }
     }
 }

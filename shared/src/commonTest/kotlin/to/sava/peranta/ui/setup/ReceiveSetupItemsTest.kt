@@ -247,6 +247,15 @@ class ReceiveSetupItemsTest {
         assertTrue(!detail.contains("手順2〜5"))
     }
 
+    /** 届かなかったときの文は、Android の待ち時間（FCM で起こされた取得を待つ 10 秒）を出す。 */
+    @Test
+    fun timeoutDetailStatesAndroidWaitSeconds() {
+        val detail = build(selfTestStatus = SelfTestStatus.Done(SelfTestResult.Timeout, 0L))
+            .byId(ReceiveSetupSteps.SELF_TEST_ID).statusDetail
+
+        assertTrue(detail!!.startsWith("テスト通知を送信しましたが、10 秒以内に届きませんでした。"), detail)
+    }
+
     /** publish 自体が失敗した結末は、トークンが変わっていても汎用の見直し案内のままにする。 */
     @Test
     fun publishFailuresKeepGenericGuidanceEvenWhenTokenChanged() {
