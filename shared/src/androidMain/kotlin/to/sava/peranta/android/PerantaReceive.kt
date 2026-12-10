@@ -231,15 +231,16 @@ object PerantaReceive {
     }
 
     /**
-     * FCM の購読を始めた時点としてカーソルを置く（[PollCatchUp.initializeCursor]）。今の受信 topic のカーソルが既に
-     * あれば残す。受信を閉じたあとは、受信 topic が無いもの（[pollReceiveTopicUnlessClosed]）として何もせず null を返す。
+     * 受信を設定した時点（FCM の購読を始めた時点を含む）としてカーソルを置く（[PollCatchUp.initializeCursor]）。
+     * 今の受信 topic のカーソルが既にあれば残す。受信を閉じたあとは、受信 topic が無いもの
+     * （[pollReceiveTopicUnlessClosed]）として何もせず null を返す。
      */
     internal suspend fun initializePollCursor(context: Context): PollCursor? =
         pollCatchUp(context.applicationContext).initializeCursor()
 
     /**
-     * カーソルを消す（FCM の購読をやめたとき、すべての情報の消去。[PollCatchUp.clearCursor]）。受信を閉じたあとも
-     * 消す。消せなかったときは例外をそのまま投げる。
+     * カーソルを消す（取りに行ける設定が無くなったとき（FCM の購読をやめたときを含む）、すべての情報の消去。
+     * [PollCatchUp.clearCursor]）。受信を閉じたあとも消す。消せなかったときは例外をそのまま投げる。
      */
     internal suspend fun clearPollCursor(context: Context) {
         pollCatchUp(context.applicationContext).clearCursor()

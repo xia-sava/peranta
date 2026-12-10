@@ -31,10 +31,11 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * FCM で起こされたときの待ちと予約と、起こされた 1 回の受信経路の計測の記録（[PollWake]・[wakeRecordOf]）と、
- * 計測を記録するかの判断（[deliveryRecordingEnabled]）と、取りに行く前後の判断（[pollReceiveTopicOf]・
- * [pollReceiveGate]・[pollReceiveTopicUnlessClosed]・[pollDeliveryBlocker]・[pollCatchUpNeedsRetry]・
- * [staleTopicAfterCatchUp]）を検証する（§3.2「FCM 経由」・§11）。
+ * FCM で起こされたときの待ちと予約と、起こされた 1 回の受信経路の計測の記録（[PollWake]・[wakeRecordOf]・
+ * [periodicWakeRecordOf]）と、計測を記録するかの判断（[deliveryRecordingEnabled]）と、取りに行く前後の判断
+ * （[pollReceiveTopicOf]・[pollReceiveGate]・[pollReceiveTopicUnlessClosed]・[pollDeliveryBlocker]・
+ * [pollCatchUpNeedsRetry]・[staleTopicAfterCatchUp]）と、定期取得の仕事の登録・取り消しの判断
+ * （[periodicCatchUpActionOf]）を検証する（§3.2「FCM 経由」・§11）。
  * 待ちは仮想時間で確かめる。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -222,6 +223,52 @@ class PollWakeTest {
         assertNull(record.originalPriority)
         assertNull(record.fcmSentAtEpochMillis)
         scope.cancel()
+    }
+
+    /**
+     * 定期取得の 1 回は、定期取得として、始めた時刻を起こされた時刻にして記録する。FCM の配送の情報も元メッセージの
+     * 時刻も無いため、優先度・FCM が受け付けた時刻・元メッセージの時刻を持たない。
+     */
+    @Test
+    fun periodicWakeRecordHasNoDeliveryInformation() {
+        val record = periodicWakeRecordOf(startedAtEpochMillis = 123_456L, result = fetched)
+
+        assertEquals(
+            FcmWakeRecord(
+                receivedAtEpochMillis = 123_456L,
+                source = WakeSource.PERIODIC,
+                result = WakeResult.FETCHED,
+            ),
+            record,
+        )
+    }
+
+    /** 定期取得が取りに行けなかった 1 回も、その結果の種別で記録する。想定外の例外（null）は失敗とする。 */
+    @Test
+    fun periodicWakeRecordKeepsFailedResult() {
+        listOf(
+            PollCatchUpResult.FetchFailed to WakeResult.FETCH_FAILED,
+            PollCatchUpResult.CursorUnavailable to WakeResult.CURSOR_UNAVAILABLE,
+            null to WakeResult.FAILED,
+        ).forEach { (result, kind) ->
+            val record = periodicWakeRecordOf(startedAtEpochMillis = 1L, result = result)
+
+            assertEquals(WakeSource.PERIODIC, record.source, "result=$result")
+            assertEquals(kind, record.result, "result=$result")
+        }
+    }
+
+    /**
+     * 定期取得の仕事は、取りに行けるなら登録し、取りに行ける設定が無ければ取り消し、受信を閉じたあと（消去が
+     * 取り消す）は登録も取り消しもしない。
+     */
+    @Test
+    fun periodicCatchUpActionFollowsGate() {
+        listOf(
+            PollReceiveGate.Open(current) to PeriodicCatchUpAction.SCHEDULE,
+            PollReceiveGate.NotConfigured to PeriodicCatchUpAction.CANCEL,
+            PollReceiveGate.Closed to PeriodicCatchUpAction.NONE,
+        ).forEach { (gate, action) -> assertEquals(action, periodicCatchUpActionOf(gate), "gate=$gate") }
     }
 
     /** 取得が想定外の例外で終わった（null）1 回も、失敗として記録する。 */

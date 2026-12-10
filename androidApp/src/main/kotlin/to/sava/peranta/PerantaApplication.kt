@@ -12,7 +12,8 @@ class PerantaApplication : Application() {
         AndroidApp.init(this)
         PerantaSend.configureLogging()
         PerantaSend.primeTimelineInBackground()
-        // 起動のたびに FCM の購読を設定と突き合わせる（§3.2「FCM 経由」）。前回の購読に失敗していれば、ここでやり直す。
+        // 起動のたびに FCM の購読と定期取得の仕事を設定と突き合わせる（§3.2「FCM 経由」）。前回の購読に失敗していれば、
+        // ここでやり直す。
         PerantaFcm.requestSubscriptionSync(this)
     }
 }

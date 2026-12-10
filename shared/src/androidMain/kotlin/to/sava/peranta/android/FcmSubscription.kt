@@ -103,7 +103,8 @@ internal fun fcmSubscriptionChange(desired: String?, subscribed: String?): FcmSu
  * （[FcmOperations.isAvailable]）では、すべての情報の消去での自動の初期化の無効化とインストールの削除を除き、
  * FCM に触れない。
  *
- * @param initializeCursor 購読を始めた時点としてカーソルを置く（今の受信 topic のカーソルが既にあれば残す）。
+ * @param initializeCursor 受信を設定した時点（購読を始めた時点を含む）としてカーソルを置く（今の受信 topic の
+ *   カーソルが既にあれば残す）。
  * @param clearCursor カーソルを消す。消せなかったときはこの中でログに残して戻る。
  */
 internal class FcmSubscriptionSync(

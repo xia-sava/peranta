@@ -56,6 +56,30 @@ internal fun pollReceiveGate(closed: Boolean, config: PerantaConfig): PollReceiv
         else -> pollReceiveTopicOf(config)?.let { PollReceiveGate.Open(it) } ?: PollReceiveGate.NotConfigured
     }
 
+/** 定期取得の仕事（[PollPeriodicWorker]）をどうするか（[periodicCatchUpActionOf] の判断）。 */
+internal enum class PeriodicCatchUpAction {
+
+    /** 登録する。登録済みなら周期を保ったまま残す。 */
+    SCHEDULE,
+
+    /** 取り消す。 */
+    CANCEL,
+
+    /** 登録も取り消しもしない。 */
+    NONE,
+}
+
+/**
+ * 取りに行ってよいか（[gate]）から、定期取得の仕事（§3.2「FCM 経由」）をどうするかを決める。取りに行けるなら登録し、
+ * 取りに行ける設定が無ければ取り消す。受信を閉じたあと（すべての情報の消去の途中）は、消去が取り消すので何もしない。
+ */
+internal fun periodicCatchUpActionOf(gate: PollReceiveGate): PeriodicCatchUpAction =
+    when (gate) {
+        is PollReceiveGate.Open -> PeriodicCatchUpAction.SCHEDULE
+        PollReceiveGate.NotConfigured -> PeriodicCatchUpAction.CANCEL
+        PollReceiveGate.Closed -> PeriodicCatchUpAction.NONE
+    }
+
 /**
  * 取りに行く受信 topic。受信を閉じたあと（[closed]）と、取りに行ける設定が無いときは null（[pollReceiveGate]）。
  * 取得（[to.sava.peranta.receive.PollCatchUp]）に渡す受信 topic で、null なら取りに行かず、カーソルも置かない。
@@ -122,6 +146,19 @@ internal fun wakeRecordOf(
         receivedAtEpochMillis = startedAtEpochMillis,
         source = WakeSource.DEBUG_POLL,
         trigger = trigger,
+        result = result,
+    )
+
+/**
+ * [startedAtEpochMillis] に始めた定期取得で、きっかけを持たずに取りに行って [result] になった 1 回の、受信経路の計測の
+ * 記録（§3.2「受信経路の計測」）。FCM の配送の情報も元メッセージの時刻も無いため、始めた時刻を起こされた時刻とし、
+ * 優先度・FCM が受け付けた時刻・元メッセージの時刻を持たない。
+ */
+internal fun periodicWakeRecordOf(startedAtEpochMillis: Long, result: PollCatchUpResult?): FcmWakeRecord =
+    fcmWakeRecordOf(
+        receivedAtEpochMillis = startedAtEpochMillis,
+        source = WakeSource.PERIODIC,
+        trigger = PollTrigger(),
         result = result,
     )
 

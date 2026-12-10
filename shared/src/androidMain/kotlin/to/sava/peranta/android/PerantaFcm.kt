@@ -16,8 +16,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import to.sava.peranta.model.nowEpochMillis
 import to.sava.peranta.platform.failureForLog
 import to.sava.peranta.platform.ioDispatcher
 import to.sava.peranta.platform.topicForLog
@@ -49,8 +52,8 @@ class FcmRelease internal constructor(
 )
 
 /**
- * FCM で起こされたときの取得と、FCM の購読の管理（§3.2「FCM 経由」）。判断は [PollWake] と [FcmSubscriptionSync] が持ち、
- * ここは Android と Firebase への配線だけを持つ。
+ * FCM で起こされたときの取得と、定期取得と、FCM の購読の管理（§3.2「FCM 経由」）。判断は [PollWake] と
+ * [FcmSubscriptionSync] が持ち、ここは Android と Firebase と WorkManager への配線だけを持つ。
  *
  * 購読を始めるときにだけ FCM のトークンを自動で作って保つよう切り替え、受信を設定していない端末では Google と
  * 通信しない（マニフェストで自動の初期化を止めている）。Google Play 開発者サービスの無い端末では FCM に触れない。
@@ -59,7 +62,10 @@ object PerantaFcm {
 
     private val log = Logger.withTag("PerantaFcm")
 
-    /** 取得はプロセスの寿命のスコープで走らせる。受け口の処理枠が尽きても、消去のときも取り消さない。 */
+    /**
+     * 取得はプロセスの寿命のスコープで走らせる。受け口の処理枠が尽きても、WorkManager が仕事を止めても、消去のときも
+     * 取り消さない。
+     */
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     /**
@@ -67,6 +73,16 @@ object PerantaFcm {
      * すべての情報の消去が進行中のものを取り消してから記録を消せるよう、取得のスコープとは分ける。
      */
     private val subscriptionScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    /**
+     * 定期取得の仕事について、判断（取りに行ってよいか）と WorkManager への登録・取り消しの依頼を 1 本ずつ行う排他。
+     * すべての情報の消去での取り消しも、この排他の中で行う。消去は受信を閉じてから取り消すため、消去のあとにこの排他を
+     * 取った判断は閉じたことを読んで何もせず、周期の仕事が残らない。WorkManager は依頼を出した順に処理する。
+     *
+     * この排他は単独で取る。購読の突き合わせ（[FcmSubscriptionSync]）・取得（[to.sava.peranta.receive.PollCatchUp]）・
+     * 受信処理（[PerantaReceive]）の排他を握ったまま取らず、この排他の中でそれらを取らない。
+     */
+    private val periodicWorkMutex = Mutex()
 
     @Volatile
     private var sharedSync: FcmSubscriptionSync? = null
@@ -214,10 +230,72 @@ object PerantaFcm {
     /**
      * 購読の突き合わせ（[FcmSubscriptionSync.reconcile]）をプロセスの寿命のスコープで始める。呼び出し側は終わりを
      * 待たずに戻ってよい。
+     *
+     * 突き合わせの前に、定期取得の仕事を登録・取り消しする（[updatePeriodicCatchUp]）。Google Play 開発者サービスの
+     * 有無に依らず行う。受信を閉じたあとは、ここで戻って突き合わせもしない。
+     *
+     * 突き合わせのあとで、取りに行けるときはカーソルを置き（[PerantaReceive.initializePollCursor]。既にあれば残す）、
+     * 取りに行ける設定が無いときはカーソルを消す。Google Play 開発者サービスの無い端末では突き合わせがカーソルに
+     * 触れないため、定期取得が受信を設定した時点から取りに行けるようにし、設定が無くなったら古いカーソルを残さない。
+     * カーソルの操作は進行中の取得の排他を待つため、突き合わせを遅らせないよう、突き合わせのあとに行う。
      */
     fun requestSubscriptionSync(context: Context): Job {
         val appContext = context.applicationContext
-        return launchSubscriptionWork("subscription sync") { subscriptionSync(appContext).reconcile() }
+        return launchSubscriptionWork("subscription sync") {
+            val gate = updatePeriodicCatchUp(appContext)
+            if (gate == PollReceiveGate.Closed) return@launchSubscriptionWork
+            subscriptionSync(appContext).reconcile()
+            if (gate is PollReceiveGate.Open) {
+                PerantaReceive.initializePollCursor(appContext)
+            } else {
+                clearPollCursor(appContext)
+            }
+        }
+    }
+
+    /**
+     * 取りに行ってよいか（[pollReceiveGate]）を読み、定期取得の仕事を登録・取り消しして（[periodicCatchUpActionOf]）、
+     * 読んだ判断を返す。判断と依頼は [periodicWorkMutex] の中でまとめて行う。受信を閉じたあとは、設定を読まずに
+     * [PollReceiveGate.Closed] を返す。
+     */
+    private suspend fun updatePeriodicCatchUp(appContext: Context): PollReceiveGate =
+        periodicWorkMutex.withLock {
+            if (PerantaReceive.isClosed) return@withLock PollReceiveGate.Closed
+            pollReceiveGate(PerantaReceive.isClosed, androidConfigRepository(appContext).load())
+                .also { gate -> applyPeriodicCatchUpAction(appContext, periodicCatchUpActionOf(gate)) }
+        }
+
+    /** 定期取得の仕事を [action] のとおり登録・取り消しし、WorkManager が受け付けるまで待つ。失敗はログに残して続ける。 */
+    private suspend fun applyPeriodicCatchUpAction(appContext: Context, action: PeriodicCatchUpAction) {
+        try {
+            when (action) {
+                PeriodicCatchUpAction.SCHEDULE -> PollPeriodicWorker.schedule(appContext).await()
+                PeriodicCatchUpAction.CANCEL -> PollPeriodicWorker.cancel(appContext).await()
+                PeriodicCatchUpAction.NONE -> Unit
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            log.w { "failed to apply poll periodic work action=$action (${failureForLog(error)})" }
+        }
+    }
+
+    /**
+     * 定期取得の 1 回（[PollPeriodicWorker]、§3.2「FCM 経由」）。購読の突き合わせを始め（終わりは待たない）、きっかけを
+     * 持たずにカーソルから取りに行き、受け取ったメッセージを定期取得の経路（[DeliveryRoute.PERIODIC]）として記録する。
+     * 取りに行った 1 回は、起こされた 1 回として記録する（[periodicWakeRecordOf]、§3.2「受信経路の計測」）。
+     *
+     * 取得と記録はプロセスの寿命のスコープでまとめて走らせ、終わりを待って取得の結果を返す。呼び出し側が待つのを
+     * やめても止めない。取得に失敗しても、やり直しの仕事は予約しない。
+     */
+    internal suspend fun runPeriodicCatchUp(context: Context): PollCatchUpResult? {
+        val appContext = context.applicationContext
+        requestSubscriptionSync(appContext)
+        val startedAt = nowEpochMillis()
+        return scope.async {
+            catchUp(appContext, PollTrigger(), DeliveryRoute.PERIODIC)
+                .also { result -> recordWake(appContext, periodicWakeRecordOf(startedAt, result)) }
+        }.await()
     }
 
     /**
@@ -245,8 +323,9 @@ object PerantaFcm {
     /**
      * すべての情報の消去の前半（§11）。受信を閉じた（[PerantaReceive.close]）あとに呼ぶ。進行中の購読の突き合わせを
      * 取り消してから、購読済みの記録を読んで消し、トークンの自動の初期化を無効に戻し、カーソルを消して、やり直しの
-     * 仕事を取り消す。カーソルの消去は進行中の取得が終わるのを待つため、その取得が失敗して予約した仕事もここで
-     * 取り消せる。Google 側の登録を手放す後半（[releaseRemoteState]）へ渡すものを返す。
+     * 仕事と定期取得の仕事を取り消す。カーソルの消去は進行中の取得が終わるのを待つため、その取得が失敗して予約した
+     * 仕事もここで取り消せる。定期取得の仕事は、登録の判断と同じ排他（[periodicWorkMutex]）の中で取り消す。
+     * Google 側の登録を手放す後半（[releaseRemoteState]）へ渡すものを返す。
      */
     suspend fun eraseLocalState(context: Context): FcmRelease {
         val appContext = context.applicationContext
@@ -254,6 +333,7 @@ object PerantaFcm {
         val topic = subscriptionSync(appContext).eraseLocal()
         clearPollCursor(appContext)
         PollCatchUpWorker.cancelAll(appContext)
+        periodicWorkMutex.withLock { PollPeriodicWorker.cancelAll(appContext) }
         return FcmRelease(topic)
     }
 

@@ -300,6 +300,8 @@ class MainActivity : ComponentActivity() {
         if (config.isReadyForUnifiedPushReceive) {
             PerantaUnifiedPush.register(this)
         }
+        // 画面を開くたびに FCM の購読と定期取得の仕事を設定と突き合わせる（§3.2「FCM 経由」）。要否は中で決める。
+        PerantaFcm.requestSubscriptionSync(this)
         // 受信タイムライン・添付表示・通知権限は受信設定が揃えば送信の可否を問わず有効化する（§10）。
         val canReceive = config.isReadyForUnifiedPushReceive
         val attachmentUi = if (canReceive) {
@@ -751,12 +753,14 @@ class MainActivity : ComponentActivity() {
 
     /**
      * 保存した設定を稼働中のプロセスへ即時反映する（§10.2 の例外）。鍵の作成・作り直しは受信パイプラインへ、
-     * 詳細な記録の切り替えはログの最小重大度へ効かせる。
+     * 詳細な記録の切り替えはログの最小重大度へ効かせる。FCM の購読と定期取得の仕事も設定と突き合わせる
+     * （§3.2「FCM 経由」）。
      * Activity は作り直さないため、設定画面に表示中の QR は消えない。
      */
     private fun applySavedSettings() {
         PerantaSend.configureLogging()
         lifecycleScope.launch { PerantaReceive.rebuildIfPipelineConfigChanged(this@MainActivity) }
+        PerantaFcm.requestSubscriptionSync(this)
     }
 
     /**
