@@ -34,7 +34,7 @@ object ReceiveSetupSteps {
     fun descriptionOf(id: String): String =
         when (id) {
             FCM_ID ->
-                "他の端末から届いたことを FCM で知らせてもらうため、この端末の受信 topic を購読します。" +
+                "他の端末から届いたときに FCM で起こされるよう、この端末の受信 topic を購読します。" +
                     "購読はアプリが自動で行います。"
             SELF_TEST_ID ->
                 "テスト通知を自分宛にサーバ経由で送り、FCM で起こされて受信できるかを確認します。"
