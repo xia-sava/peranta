@@ -26,12 +26,12 @@ class DeliveryStatsReportTest {
         downgradedWakes: Int = 2,
         failedWakes: Int = 1,
         wakeDelay: MillisSpread? = MillisSpread(medianMillis = 1_234, maxMillis = 35_000),
-        fcmOnly: Int = 1,
-        unifiedPushOnly: Int = 0,
-        bothRoutes: Int = 10,
-        fcmFirst: Int = 3,
-        fcmLateLag: MillisSpread? = MillisSpread(medianMillis = 800, maxMillis = 5_000),
-        unifiedPushLateLag: MillisSpread? = MillisSpread(medianMillis = 300, maxMillis = 1_000),
+        periodicRuns: Int = 96,
+        failedPeriodicRuns: Int = 3,
+        arrivedByFcm: Int = 40,
+        arrivedByRetry: Int = 2,
+        arrivedByPeriodic: Int = 5,
+        periodicArrivalDelay: MillisSpread? = MillisSpread(medianMillis = 421_000, maxMillis = 3_725_000),
     ) = DeliveryStats(
         period = period,
         fcmWakes = fcmWakes,
@@ -39,12 +39,12 @@ class DeliveryStatsReportTest {
         downgradedWakes = downgradedWakes,
         failedWakes = failedWakes,
         wakeDelay = wakeDelay,
-        fcmOnly = fcmOnly,
-        unifiedPushOnly = unifiedPushOnly,
-        bothRoutes = bothRoutes,
-        fcmFirst = fcmFirst,
-        fcmLateLag = fcmLateLag,
-        unifiedPushLateLag = unifiedPushLateLag,
+        periodicRuns = periodicRuns,
+        failedPeriodicRuns = failedPeriodicRuns,
+        arrivedByFcm = arrivedByFcm,
+        arrivedByRetry = arrivedByRetry,
+        arrivedByPeriodic = arrivedByPeriodic,
+        periodicArrivalDelay = periodicArrivalDelay,
     )
 
     /** 数えるものが何も無い期間の集計。 */
@@ -54,12 +54,12 @@ class DeliveryStatsReportTest {
         downgradedWakes = 0,
         failedWakes = 0,
         wakeDelay = null,
-        fcmOnly = 0,
-        unifiedPushOnly = 0,
-        bothRoutes = 0,
-        fcmFirst = 0,
-        fcmLateLag = null,
-        unifiedPushLateLag = null,
+        periodicRuns = 0,
+        failedPeriodicRuns = 0,
+        arrivedByFcm = 0,
+        arrivedByRetry = 0,
+        arrivedByPeriodic = 0,
+        periodicArrivalDelay = null,
     )
 
     /** 表示は期間ごとの見出しを持つ区切りを並べ、読み方の注意に時計のずれを含む旨を添える。 */
@@ -75,9 +75,17 @@ class DeliveryStatsReportTest {
         assertTrue(report.note.orEmpty().contains("時計のずれ"), "note=${report.note}")
     }
 
+    /** 読み方の注意は、UnifiedPush（ntfy アプリ）に触れない。 */
+    @Test
+    fun noteDoesNotMentionUnifiedPush() {
+        val report = deliveryStatsReport(listOf(stats()))
+
+        assertTrue(!report.note.orEmpty().contains("UnifiedPush"), "note=${report.note}")
+    }
+
     /**
-     * 集計の各値を、回数（high で送られたうちの引き下げ）・遅れ・届き方・両方で届いたもの・後だった経路ごとの差の
-     * 順の行にする。
+     * 集計の各値を、FCM で起こされた回数（high で送られたうちの引き下げ・取りに行けなかった回数）・起こされるまでの
+     * 遅れ・定期取得の回数・メッセージの届き方・定期取得で届いたものの遅れの順の行にする。
      */
     @Test
     fun linesShowEveryFigure() {
@@ -85,35 +93,43 @@ class DeliveryStatsReportTest {
             listOf(
                 "FCM で起こされた回数: 12 回（high で送られた 10 回のうち normal へ引き下げ 2 回、取りに行けなかった 1 回）",
                 "起こされるまでの遅れ: 中央値 1.2 秒、最大 35.0 秒",
-                "メッセージの届き方: 両方 10 件、FCM だけ 1 件、UnifiedPush だけ 0 件",
-                "両方で届いたもの: FCM が先 3 件、UnifiedPush が先 7 件",
-                "FCM が後だった件の差: 中央値 0.8 秒、最大 5.0 秒",
-                "UnifiedPush が後だった件の差: 中央値 0.3 秒、最大 1.0 秒",
+                "定期取得: 96 回（取りに行けなかった 3 回）",
+                "メッセージの届き方: FCM で起こされて 40 件、やり直しで 2 件、定期取得で 5 件",
+                "定期取得で届いたものの遅れ: 中央値 7 分 1 秒、最大 1 時間 2 分",
             ),
             deliveryStatsLines(stats()),
         )
     }
 
-    /** 遅れを測れた回が無ければ遅れの行を、両方で届いたものが無ければその件数と差の行を出さない。 */
+    /** 遅れを測れた回が無ければ、起こされるまでの遅れと定期取得で届いたものの遅れの行を出さない。回数の行は 0 でも出す。 */
     @Test
-    fun linesOmitDelayAndLagWhenAbsent() {
+    fun linesOmitDelaysWhenAbsent() {
         assertEquals(
             listOf(
                 "FCM で起こされた回数: 0 回（high で送られた 0 回のうち normal へ引き下げ 0 回、取りに行けなかった 0 回）",
-                "メッセージの届き方: 両方 0 件、FCM だけ 0 件、UnifiedPush だけ 2 件",
+                "定期取得: 0 回（取りに行けなかった 0 回）",
+                "メッセージの届き方: FCM で起こされて 0 件、やり直しで 1 件、定期取得で 0 件",
             ),
-            deliveryStatsLines(emptyStats.copy(unifiedPushOnly = 2)),
+            deliveryStatsLines(emptyStats.copy(arrivedByRetry = 1)),
         )
     }
 
-    /** 後だった経路の片方にしか差が無ければ、その経路の行だけを出す。 */
+    /** 定期取得の回だけがある期間でも、記録が無い旨にはせず各行を出す。 */
     @Test
-    fun linesShowOnlyLagsThatExist() {
-        val lines = deliveryStatsLines(stats(fcmFirst = 0, unifiedPushLateLag = null))
+    fun linesAreShownWhenOnlyPeriodicRunsExist() {
+        val lines = deliveryStatsLines(emptyStats.copy(periodicRuns = 4, failedPeriodicRuns = 1))
 
-        assertTrue("両方で届いたもの: FCM が先 0 件、UnifiedPush が先 10 件" in lines, "$lines")
-        assertTrue(lines.any { it.startsWith("FCM が後だった件の差") }, "$lines")
-        assertTrue(lines.none { it.startsWith("UnifiedPush が後だった件の差") }, "$lines")
+        assertTrue("定期取得: 4 回（取りに行けなかった 1 回）" in lines, "$lines")
+        assertTrue("この期間の記録はありません。" !in lines, "$lines")
+    }
+
+    /** UnifiedPush と比べる行は出さない。 */
+    @Test
+    fun linesDoNotCompareWithUnifiedPush() {
+        val lines = deliveryStatsLines(stats())
+
+        assertTrue(lines.none { it.contains("UnifiedPush") }, "$lines")
+        assertTrue(lines.none { it.contains("両方") }, "$lines")
     }
 
     /** 数えるものが無い期間は、記録が無い旨の 1 行にする。 */

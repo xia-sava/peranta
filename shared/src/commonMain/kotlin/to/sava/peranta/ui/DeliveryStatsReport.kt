@@ -18,8 +18,8 @@ private const val DELIVERY_REPORT_TITLE: String = "受信経路の計測"
 
 /** 受信経路の計測の読み方の注意。 */
 private const val DELIVERY_REPORT_NOTE: String =
-    "FCM の購読の状態と、FCM と UnifiedPush（ntfy アプリ）でメッセージがどう届いたかの記録の集計です。" +
-        "合否は判定しません。起こされるまでの遅れには、端末とサーバの時計のずれが含まれます。"
+    "FCM の購読の状態と、メッセージが FCM で起こされた取得・やり直し・定期取得のどれで届いたかの記録の集計です。" +
+        "合否は判定しません。遅れには、端末とサーバ、または送信した端末の時計のずれが含まれます。"
 
 /** 期間に数えるものが無いときの文。 */
 private const val NO_RECORDS_LINE: String = "この期間の記録はありません。"
@@ -92,12 +92,10 @@ internal fun deliveryStatsLines(stats: DeliveryStats): List<String> {
         "FCM で起こされた回数: ${stats.fcmWakes} 回（high で送られた ${stats.highPriorityWakes} 回のうち " +
             "normal へ引き下げ ${stats.downgradedWakes} 回、取りに行けなかった ${stats.failedWakes} 回）",
         stats.wakeDelay?.let { "起こされるまでの遅れ: ${spreadText(it)}" },
-        "メッセージの届き方: 両方 ${stats.bothRoutes} 件、FCM だけ ${stats.fcmOnly} 件、" +
-            "UnifiedPush だけ ${stats.unifiedPushOnly} 件",
-        "両方で届いたもの: FCM が先 ${stats.fcmFirst} 件、UnifiedPush が先 ${stats.bothRoutes - stats.fcmFirst} 件"
-            .takeIf { stats.bothRoutes > 0 },
-        stats.fcmLateLag?.let { "FCM が後だった件の差: ${spreadText(it)}" },
-        stats.unifiedPushLateLag?.let { "UnifiedPush が後だった件の差: ${spreadText(it)}" },
+        "定期取得: ${stats.periodicRuns} 回（取りに行けなかった ${stats.failedPeriodicRuns} 回）",
+        "メッセージの届き方: FCM で起こされて ${stats.arrivedByFcm} 件、やり直しで ${stats.arrivedByRetry} 件、" +
+            "定期取得で ${stats.arrivedByPeriodic} 件",
+        stats.periodicArrivalDelay?.let { "定期取得で届いたものの遅れ: ${spreadText(it)}" },
     )
 }
 

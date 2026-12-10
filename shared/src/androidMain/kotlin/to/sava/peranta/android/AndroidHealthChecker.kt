@@ -57,7 +57,7 @@ class AndroidHealthChecker(
 
     /**
      * 合否を持たない受信経路の計測（§10.5）。FCM の購読の状態（[fcmSubscriptionSection]）と、届き方の記録の集計を
-     * 並べる。FCM を使う端末（Google Play 開発者サービスがあり、取りに行ける設定が揃っている）でだけ返し、それ以外では
+     * 並べる。取りに行ける設定が揃っている端末では、Google Play 開発者サービスの有無に依らず返し、揃っていない端末では
      * 空を返す。記録を読めなかったときの扱いは [deliveryReport] が持つ。
      * 記録の読み込みと集計は、画面のスレッドを止めないよう [ioDispatcher] で行う。
      */

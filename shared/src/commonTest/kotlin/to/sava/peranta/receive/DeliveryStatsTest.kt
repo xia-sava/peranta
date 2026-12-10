@@ -14,8 +14,8 @@ private const val DAY = 24 * HOUR
 
 /**
  * 受信経路の計測の集計（[deliveryStats]、§10.5）を検証する。期間の境界、引き下げの判定、debug ビルド限定の受け口の
- * 除外、取りに行けなかった回数、起こされるまでの遅れ（時計のずれで負になるものを含む）、メッセージごとの経路の比較を
- * 確かめる。
+ * 除外、取りに行けなかった回数、起こされるまでの遅れ（時計のずれで負になるものを含む）、定期取得の回数、メッセージごとの
+ * 先着の経路、定期取得で届いたものの遅れ、UnifiedPush の経路の記録の除外を確かめる。
  */
 class DeliveryStatsTest {
 
@@ -38,12 +38,14 @@ class DeliveryStatsTest {
         originalPriority = originalPriority,
     )
 
+    /** payload の送った時刻は、既定で受信処理へ渡した時刻の 100 ミリ秒前。[sentMillisAgo] が null なら送った時刻を持たない。 */
     private fun message(
         at: Long,
         route: DeliveryRoute,
         outcome: DeliveryOutcome,
         id: String? = "p1",
         revision: Int? = null,
+        sentMillisAgo: Long? = 100,
     ) = ReceivedMessageRecord(
         receivedAtEpochMillis = at,
         route = route,
@@ -51,7 +53,7 @@ class DeliveryStatsTest {
         payloadId = id,
         revision = revision,
         typeName = id?.let { "NotificationPayload" },
-        sentAtEpochMillis = id?.let { at - 100 },
+        sentAtEpochMillis = id?.let { sentMillisAgo?.let { ago -> at - ago } },
     )
 
     private fun stats(records: List<DeliveryRecord>, period: DeliveryStatsPeriod): DeliveryStats =
@@ -61,7 +63,11 @@ class DeliveryStatsTest {
 
     private fun week(records: List<DeliveryRecord>) = stats(records, DeliveryStatsPeriod.LAST_7_DAYS)
 
-    /** 記録が無ければ、両方の期間とも数はすべて 0 で、遅れと差は無く、数えるものが無いとされる。 */
+    /** 先着の経路ごとの件数。 */
+    private fun arrivedCounts(stats: DeliveryStats) =
+        Triple(stats.arrivedByFcm, stats.arrivedByRetry, stats.arrivedByPeriodic)
+
+    /** 記録が無ければ、両方の期間とも数はすべて 0 で、遅れは無く、数えるものが無いとされる。 */
     @Test
     fun emptyRecordsYieldNothingInBothPeriods() {
         val all = deliveryStats(emptyList(), now)
@@ -76,12 +82,12 @@ class DeliveryStatsTest {
                     downgradedWakes = 0,
                     failedWakes = 0,
                     wakeDelay = null,
-                    fcmOnly = 0,
-                    unifiedPushOnly = 0,
-                    bothRoutes = 0,
-                    fcmFirst = 0,
-                    fcmLateLag = null,
-                    unifiedPushLateLag = null,
+                    periodicRuns = 0,
+                    failedPeriodicRuns = 0,
+                    arrivedByFcm = 0,
+                    arrivedByRetry = 0,
+                    arrivedByPeriodic = 0,
+                    periodicArrivalDelay = null,
                 ),
                 stats,
             )
@@ -101,6 +107,20 @@ class DeliveryStatsTest {
 
         assertEquals(1, day(records).fcmWakes)
         assertEquals(3, week(records).fcmWakes)
+    }
+
+    /** 定期取得の回数も、取りに行き始めた時刻が期間の始まりちょうどなら数え、1 ミリ秒前なら数えない。 */
+    @Test
+    fun periodicRunsFollowPeriodStart() {
+        val records = listOf(
+            wake(now - DAY, source = WakeSource.PERIODIC),
+            wake(now - DAY - 1, source = WakeSource.PERIODIC),
+            wake(now - 7 * DAY, source = WakeSource.PERIODIC),
+            wake(now - 7 * DAY - 1, source = WakeSource.PERIODIC),
+        )
+
+        assertEquals(1, day(records).periodicRuns)
+        assertEquals(3, week(records).periodicRuns)
     }
 
     /** 端末の時計が戻って今より後の時刻を持つ記録も、直近のものとして数える。 */
@@ -135,7 +155,7 @@ class DeliveryStatsTest {
         }
     }
 
-    /** debug ビルド限定の受け口から起こした回は、回数・引き下げ・取りに行けなかった回数・遅れのどれにも数えない。 */
+    /** debug ビルド限定の受け口から起こした回は、回数・引き下げ・取りに行けなかった回数・遅れ・定期取得の回数のどれにも数えない。 */
     @Test
     fun debugPollWakesAreExcluded() {
         val records = listOf(
@@ -154,15 +174,17 @@ class DeliveryStatsTest {
         assertEquals(0, stats.downgradedWakes)
         assertEquals(0, stats.failedWakes)
         assertNull(stats.wakeDelay)
+        assertEquals(0, stats.periodicRuns)
+        assertEquals(0, stats.failedPeriodicRuns)
         assertFalse(stats.hasRecords)
     }
 
     /**
      * debug ビルド限定の受け口から起こした回に取りに行ったメッセージは、FCM の経路の受信処理として記録されるため、
-     * 起こされた回数には入らないまま、経路の比較には FCM の経路として数える。
+     * 起こされた回数には入らないまま、FCM で起こされて届いたものに数える。
      */
     @Test
-    fun messagesFetchedOnDebugPollCountAsFcmRoute() {
+    fun messagesFetchedOnDebugPollCountAsFcmArrivals() {
         val at = now - HOUR
         val records = listOf(
             wake(at, source = WakeSource.DEBUG_POLL),
@@ -172,33 +194,7 @@ class DeliveryStatsTest {
         val stats = day(records)
 
         assertEquals(0, stats.fcmWakes)
-        assertEquals(1, stats.fcmOnly)
-    }
-
-    /**
-     * やり直しの仕事と定期取得で取りに行ったメッセージは、経路の比較で FCM の経路として数える。FCM で起こされた取得と
-     * 重なっても両方の経路で届いたとはせず、UnifiedPush と重なれば FCM の経路が後だったものとして差を出す。
-     */
-    @Test
-    fun retryAndPeriodicArrivalsCountAsFcmRoute() {
-        val at = now - HOUR
-        val records = listOf(
-            message(at, DeliveryRoute.RETRY, DeliveryOutcome.PROCESSED, id = "r1"),
-            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, id = "p1"),
-            message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED, id = "f1"),
-            message(at + 1_000, DeliveryRoute.RETRY, DeliveryOutcome.DUPLICATE, id = "f1"),
-            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "u1"),
-            message(at + 2_000, DeliveryRoute.PERIODIC, DeliveryOutcome.DUPLICATE, id = "u1"),
-        )
-
-        val stats = day(records)
-
-        assertEquals(3, stats.fcmOnly)
-        assertEquals(0, stats.unifiedPushOnly)
-        assertEquals(1, stats.bothRoutes)
-        assertEquals(0, stats.fcmFirst)
-        assertEquals(MillisSpread(medianMillis = 2_000, maxMillis = 2_000), stats.fcmLateLag)
-        assertNull(stats.unifiedPushLateLag)
+        assertEquals(Triple(1, 0, 0), arrivedCounts(stats))
     }
 
     /** 定期取得の回は、FCM に起こされた回数・引き下げ・取りに行けなかった回数・遅れのどれにも数えない。 */
@@ -212,6 +208,42 @@ class DeliveryStatsTest {
         assertEquals(0, stats.highPriorityWakes)
         assertEquals(0, stats.failedWakes)
         assertNull(stats.wakeDelay)
+    }
+
+    /** 定期取得の回数は、定期取得の回だけを数え、FCM で起こされた回と debug ビルド限定の受け口の回は数えない。 */
+    @Test
+    fun periodicRunsCountOnlyPeriodicWakes() {
+        val at = now - HOUR
+        val records = listOf(
+            wake(at, source = WakeSource.PERIODIC),
+            wake(at, source = WakeSource.PERIODIC),
+            wake(at, source = WakeSource.FCM),
+            wake(at, source = WakeSource.DEBUG_POLL),
+        )
+
+        val stats = day(records)
+
+        assertEquals(2, stats.periodicRuns)
+        assertEquals(0, stats.failedPeriodicRuns)
+        assertEquals(1, stats.fcmWakes)
+        assertTrue(stats.hasRecords)
+    }
+
+    /** 定期取得で取りに行けなかった回数は、FCM で起こされた回の失敗と同じ結果（取得の失敗・カーソルを読めない・想定外の例外）を数える。 */
+    @Test
+    fun failedPeriodicRunsUseSameResultsAsFailedWakes() {
+        val failed = setOf(WakeResult.FETCH_FAILED, WakeResult.CURSOR_UNAVAILABLE, WakeResult.FAILED)
+        WakeResult.entries.forEach { result ->
+            val periodic = day(listOf(wake(now - HOUR, source = WakeSource.PERIODIC, result = result)))
+            val fcm = day(listOf(wake(now - HOUR, source = WakeSource.FCM, result = result)))
+            val expected = if (result in failed) 1 else 0
+
+            assertEquals(1, periodic.periodicRuns, "result=$result")
+            assertEquals(expected, periodic.failedPeriodicRuns, "result=$result")
+            assertEquals(0, periodic.failedWakes, "result=$result")
+            assertEquals(expected, fcm.failedWakes, "result=$result")
+            assertEquals(0, fcm.failedPeriodicRuns, "result=$result")
+        }
     }
 
     /** 取りに行けなかった回数は、取得の失敗・カーソルを読めない・想定外の例外を数え、ほかの結果は数えない。 */
@@ -270,67 +302,69 @@ class DeliveryStatsTest {
         )
     }
 
-    /** 片方の経路だけで届いたメッセージは、その経路だけの数に入り、両方の数にも差にも入らない。 */
+    /** 経路ごとに別の payload が届けば、それぞれの先着の経路の件数に数える。 */
     @Test
-    fun singleRouteArrivalsAreCountedPerRoute() {
+    fun arrivalsAreCountedPerFirstRoute() {
         val at = now - HOUR
         val records = listOf(
             message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED, id = "f1"),
-            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "u1"),
-            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "u2"),
+            message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED, id = "f2"),
+            message(at, DeliveryRoute.RETRY, DeliveryOutcome.PROCESSED, id = "r1"),
+            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, id = "p1"),
+            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, id = "p2"),
+            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, id = "p3"),
         )
 
         val stats = day(records)
 
-        assertEquals(1, stats.fcmOnly)
-        assertEquals(2, stats.unifiedPushOnly)
-        assertEquals(0, stats.bothRoutes)
-        assertNull(stats.fcmLateLag)
-        assertNull(stats.unifiedPushLateLag)
+        assertEquals(Triple(2, 1, 3), arrivedCounts(stats))
         assertTrue(stats.hasRecords)
     }
 
-    /**
-     * 両方の経路で届いたメッセージは、新規に処理した側を先着とし、FCM が先だった数を出す。先着からもう一方の経路で
-     * 届くまでの差は、後だった経路（FCM が後・UnifiedPush が後）に分けて中央値と最大値を出す。
-     */
+    /** FCM と定期取得の両方で届いたメッセージは、新規に処理した側の経路で 1 件だけ数える。 */
     @Test
-    fun bothRoutesSplitLagByLaterRoute() {
+    fun messageReachedByFcmAndPeriodicCountsOnceByProcessedRoute() {
         val at = now - HOUR
         val records = listOf(
-            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "a"),
-            message(at + 1_000, DeliveryRoute.FCM, DeliveryOutcome.DUPLICATE, id = "a"),
-            message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED, id = "b"),
-            message(at + 3_000, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.DUPLICATE, id = "b"),
-            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "c"),
-            message(at + 8_000, DeliveryRoute.FCM, DeliveryOutcome.DUPLICATE, id = "c"),
+            message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED, id = "a"),
+            message(at + 1_000, DeliveryRoute.PERIODIC, DeliveryOutcome.DUPLICATE, id = "a"),
+            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, id = "b"),
+            message(at + 1_000, DeliveryRoute.FCM, DeliveryOutcome.DUPLICATE, id = "b"),
         )
 
-        val stats = day(records)
-
-        assertEquals(3, stats.bothRoutes)
-        assertEquals(1, stats.fcmFirst)
-        assertEquals(MillisSpread(medianMillis = 4_500, maxMillis = 8_000), stats.fcmLateLag)
-        assertEquals(MillisSpread(medianMillis = 3_000, maxMillis = 3_000), stats.unifiedPushLateLag)
-        assertEquals(0, stats.fcmOnly)
-        assertEquals(0, stats.unifiedPushOnly)
+        assertEquals(Triple(1, 0, 1), arrivedCounts(day(records)))
     }
 
-    /** 先着は時刻ではなく新規に処理した側で決める。時計が戻って後着の時刻が早くても、差は負のまま集計する。 */
+    /** やり直しの仕事だけで届いたメッセージは、やり直しで届いたものに数える。 */
     @Test
-    fun processedRecordIsFirstEvenIfLaterInTime() {
+    fun messageReachedOnlyByRetryCountsAsRetry() {
+        val records = listOf(message(now - HOUR, DeliveryRoute.RETRY, DeliveryOutcome.PROCESSED))
+
+        assertEquals(Triple(0, 1, 0), arrivedCounts(day(records)))
+    }
+
+    /** 重複と記録された側が時刻では先でも、先着は新規に処理した側とする。時計が戻って後着の時刻が早くても同じ。 */
+    @Test
+    fun processedRecordIsFirstEvenIfDuplicateIsEarlier() {
         val at = now - HOUR
         val records = listOf(
-            message(at + 5_000, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED),
             message(at, DeliveryRoute.FCM, DeliveryOutcome.DUPLICATE),
+            message(at + 5_000, DeliveryRoute.RETRY, DeliveryOutcome.PROCESSED),
         )
 
-        val stats = day(records)
+        assertEquals(Triple(0, 1, 0), arrivedCounts(day(records)))
+    }
 
-        assertEquals(1, stats.bothRoutes)
-        assertEquals(0, stats.fcmFirst)
-        assertEquals(MillisSpread(medianMillis = -5_000, maxMillis = -5_000), stats.fcmLateLag)
-        assertNull(stats.unifiedPushLateLag)
+    /** 新規に処理した記録が複数あれば、そのうち最も早いものを先着とする。 */
+    @Test
+    fun earliestProcessedRecordIsFirst() {
+        val at = now - HOUR
+        val records = listOf(
+            message(at + 2_000, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED),
+            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED),
+        )
+
+        assertEquals(Triple(0, 0, 1), arrivedCounts(day(records)))
     }
 
     /** 新規に処理した記録が無い（どちらも自分宛てでない等）ときは、最も早く渡した記録を先着とする。 */
@@ -338,92 +372,166 @@ class DeliveryStatsTest {
     fun earliestRecordIsFirstWithoutProcessedOne() {
         val at = now - HOUR
         val records = listOf(
-            message(at + 2_000, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.NOT_FOR_ME),
-            message(at, DeliveryRoute.FCM, DeliveryOutcome.NOT_FOR_ME),
+            message(at + 2_000, DeliveryRoute.FCM, DeliveryOutcome.NOT_FOR_ME),
+            message(at, DeliveryRoute.RETRY, DeliveryOutcome.NOT_FOR_ME),
         )
 
-        val stats = day(records)
-
-        assertEquals(1, stats.bothRoutes)
-        assertEquals(1, stats.fcmFirst)
-        assertEquals(MillisSpread(medianMillis = 2_000, maxMillis = 2_000), stats.unifiedPushLateLag)
+        assertEquals(Triple(0, 1, 0), arrivedCounts(day(records)))
     }
 
-    /** 差は、先着からもう一方の経路で最初に届いた記録までで測る。 */
+    /** 同じ経路で 2 回届いたメッセージは、1 件として数える。 */
     @Test
-    fun lagUsesEarliestRecordOfTheOtherRoute() {
-        val at = now - HOUR
-        val records = listOf(
-            message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED),
-            message(at + 9_000, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.DUPLICATE),
-            message(at + 4_000, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.DUPLICATE),
-        )
-
-        assertEquals(MillisSpread(medianMillis = 4_000, maxMillis = 4_000), day(records).unifiedPushLateLag)
-    }
-
-    /** 同じ経路で 2 回届いたメッセージは、その経路だけで届いたものとする。 */
-    @Test
-    fun repeatedArrivalOnOneRouteIsSingleRoute() {
+    fun repeatedArrivalOnOneRouteIsCountedOnce() {
         val at = now - HOUR
         val records = listOf(
             message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED),
             message(at + 1_000, DeliveryRoute.FCM, DeliveryOutcome.DUPLICATE),
         )
 
-        val stats = day(records)
-
-        assertEquals(1, stats.fcmOnly)
-        assertEquals(0, stats.bothRoutes)
+        assertEquals(Triple(1, 0, 0), arrivedCounts(day(records)))
     }
 
-    /** id が同じでも改版が違えば別のメッセージとして比べる。 */
+    /** id が同じでも改版が違えば別のメッセージとして数える。 */
     @Test
-    fun revisionsAreComparedSeparately() {
+    fun revisionsAreCountedSeparately() {
         val at = now - HOUR
         val records = listOf(
-            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, revision = 1),
-            message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED, revision = 2),
+            message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED, revision = 1),
+            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, revision = 2),
         )
 
-        val stats = day(records)
-
-        assertEquals(1, stats.fcmOnly)
-        assertEquals(1, stats.unifiedPushOnly)
-        assertEquals(0, stats.bothRoutes)
+        assertEquals(Triple(1, 0, 1), arrivedCounts(day(records)))
     }
 
-    /** 復号に至らなかった記録は比べられないため、経路の比較に数えない。 */
+    /** 復号に至らなかった記録は payload が無くまとめられないため、数えない。 */
     @Test
-    fun recordsWithoutPayloadAreNotCompared() {
+    fun recordsWithoutPayloadAreNotCounted() {
         val at = now - HOUR
         val records = listOf(
-            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.INTERCEPTED, id = null),
+            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.INTERCEPTED, id = null),
             message(at, DeliveryRoute.FCM, DeliveryOutcome.UNREADABLE, id = null),
         )
 
         val stats = day(records)
 
-        assertEquals(0, stats.fcmOnly + stats.unifiedPushOnly + stats.bothRoutes)
+        assertEquals(Triple(0, 0, 0), arrivedCounts(stats))
+        assertFalse(stats.hasRecords)
+    }
+
+    /** UnifiedPush の経路の記録だけなら、何も数えない。 */
+    @Test
+    fun unifiedPushOnlyRecordsAreDropped() {
+        val at = now - HOUR
+        val records = listOf(
+            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "u1"),
+            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "u2"),
+        )
+
+        val stats = day(records)
+
+        assertEquals(Triple(0, 0, 0), arrivedCounts(stats))
+        assertNull(stats.periodicArrivalDelay)
         assertFalse(stats.hasRecords)
     }
 
     /**
-     * メッセージを期間に入れるかは先着の時刻で決める。先着が期間の前にあれば、期間内に届いた後着だけを片方の経路の
-     * 到着として数えない。
+     * UnifiedPush の経路の記録は、まとめる前に捨てる。UnifiedPush が新規に処理した先着でも、同じ payload の FCM 側の
+     * 記録を先着として数える。
+     */
+    @Test
+    fun unifiedPushRecordNeverWinsFirstArrival() {
+        val at = now - HOUR
+        val records = listOf(
+            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "a"),
+            message(at + 1_000, DeliveryRoute.FCM, DeliveryOutcome.DUPLICATE, id = "a"),
+            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "b"),
+            message(at + 2_000, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, id = "b"),
+        )
+
+        assertEquals(Triple(1, 0, 1), arrivedCounts(day(records)))
+    }
+
+    /** 先着が定期取得だったものについて、受信処理へ渡した時刻から送った時刻を引いた遅れの中央値と最大値を出す。 */
+    @Test
+    fun periodicArrivalDelayMedianAndMax() {
+        val at = now - HOUR
+        val records = listOf(1_000L, 9_000L, 3_000L).mapIndexed { index, delay ->
+            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, id = "p$index", sentMillisAgo = delay)
+        }
+
+        assertEquals(MillisSpread(medianMillis = 3_000, maxMillis = 9_000), day(records).periodicArrivalDelay)
+    }
+
+    /** 定期取得の遅れは、送った時刻が無いものと、先着が定期取得でないものを数えない。 */
+    @Test
+    fun periodicArrivalDelaySkipsMissingSentTimeAndOtherRoutes() {
+        val at = now - HOUR
+        val records = listOf(
+            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, id = "p1", sentMillisAgo = null),
+            message(at, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, id = "p2", sentMillisAgo = 4_000),
+            message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED, id = "f1", sentMillisAgo = 50_000),
+            message(at, DeliveryRoute.RETRY, DeliveryOutcome.PROCESSED, id = "r1", sentMillisAgo = 60_000),
+            message(at, DeliveryRoute.FCM, DeliveryOutcome.PROCESSED, id = "x1", sentMillisAgo = 70_000),
+            message(at + 1_000, DeliveryRoute.PERIODIC, DeliveryOutcome.DUPLICATE, id = "x1", sentMillisAgo = 71_000),
+        )
+
+        val stats = day(records)
+
+        assertEquals(2, stats.arrivedByPeriodic)
+        assertEquals(MillisSpread(medianMillis = 4_000, maxMillis = 4_000), stats.periodicArrivalDelay)
+    }
+
+    /** 送った時刻が無いものしか無ければ、定期取得で届いたものの遅れは無い。件数には数える。 */
+    @Test
+    fun periodicArrivalDelayIsNullWithoutSentTimes() {
+        val records = listOf(
+            message(now - HOUR, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, sentMillisAgo = null),
+        )
+
+        val stats = day(records)
+
+        assertEquals(1, stats.arrivedByPeriodic)
+        assertNull(stats.periodicArrivalDelay)
+    }
+
+    /** 送信端末の時計が受信端末より進んでいると遅れは負になり、そのまま集計する。 */
+    @Test
+    fun periodicArrivalDelayCanBeNegative() {
+        val records = listOf(
+            message(now - HOUR, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, sentMillisAgo = -2_000),
+        )
+
+        assertEquals(MillisSpread(medianMillis = -2_000, maxMillis = -2_000), day(records).periodicArrivalDelay)
+    }
+
+    /**
+     * メッセージを期間に入れるかは先着の時刻で決める。先着が期間の前にあれば、期間内に届いた後着の記録があっても
+     * その期間には数えない。
      */
     @Test
     fun arrivalBelongsToPeriodOfFirstRecord() {
         val records = listOf(
-            message(now - DAY - 10, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED),
+            message(now - DAY - 10, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED),
             message(now - DAY + 10, DeliveryRoute.FCM, DeliveryOutcome.DUPLICATE),
         )
 
         val day = day(records)
         val week = week(records)
 
-        assertEquals(0, day.fcmOnly + day.unifiedPushOnly + day.bothRoutes)
-        assertEquals(1, week.bothRoutes)
-        assertEquals(MillisSpread(medianMillis = 20, maxMillis = 20), week.fcmLateLag)
+        assertEquals(Triple(0, 0, 0), arrivedCounts(day))
+        assertFalse(day.hasRecords)
+        assertEquals(Triple(0, 0, 1), arrivedCounts(week))
+    }
+
+    /** 期間の始まりちょうどの先着は数え、その 1 ミリ秒前の先着は数えない。 */
+    @Test
+    fun arrivalPeriodStartIsInclusive() {
+        val records = listOf(
+            message(now - DAY, DeliveryRoute.RETRY, DeliveryOutcome.PROCESSED, id = "a"),
+            message(now - DAY - 1, DeliveryRoute.RETRY, DeliveryOutcome.PROCESSED, id = "b"),
+        )
+
+        assertEquals(Triple(0, 1, 0), arrivedCounts(day(records)))
+        assertEquals(Triple(0, 2, 0), arrivedCounts(week(records)))
     }
 }

@@ -123,15 +123,15 @@ object PerantaFcm {
     }
 
     /**
-     * 動作チェックの受信経路の計測に出す FCM の購読の状態（§10.5）を読む。Google Play 開発者サービスが無い端末と、
-     * 購読すべき topic が無い端末では、購読の記録も自動の初期化も読まない。記録・自動の初期化を読めなかったときは
-     * ログに残し、読めなかったものとして返す。
+     * 動作チェックの受信経路の計測に出す FCM の購読の状態（§10.5）を読む。購読すべき topic が無い端末と、
+     * Google Play 開発者サービスが無い端末では、購読の記録も自動の初期化も読まない。記録・自動の初期化を読めなかった
+     * ときはログに残し、読めなかったものとして返す。
      */
     internal suspend fun subscriptionStatus(context: Context): FcmSubscriptionStatus {
         val appContext = context.applicationContext
-        if (!isGooglePlayServicesPresent(appContext)) return FcmSubscriptionStatus.Unavailable
         val desired = pollReceiveTopicOf(androidConfigRepository(appContext).load())
             ?: return FcmSubscriptionStatus.NotConfigured
+        if (!isGooglePlayServicesPresent(appContext)) return FcmSubscriptionStatus.Unavailable
         val record = try {
             fcmRecordCheckOf(desired, SharedPreferencesFcmSubscriptionRecord(appContext).load())
         } catch (cancellation: CancellationException) {

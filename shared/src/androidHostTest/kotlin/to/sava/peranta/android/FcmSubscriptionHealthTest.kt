@@ -20,12 +20,22 @@ class FcmSubscriptionHealthTest {
     private fun section(record: FcmRecordCheck, autoInit: Boolean? = true) =
         assertNotNull(fcmSubscriptionSection(FcmSubscriptionStatus.Expected(record, autoInit)))
 
-    /** Google Play 開発者サービスが無い端末と、購読すべき topic が無い端末では、区切りを作らない（計測の表示も出さない）。 */
+    /** 購読すべき topic が無い（取りに行ける設定が揃っていない）端末では、区切りを作らない（計測の表示も出さない）。 */
     @Test
-    fun unavailableOrUnconfiguredHasNoSection() {
-        listOf(FcmSubscriptionStatus.Unavailable, FcmSubscriptionStatus.NotConfigured).forEach { status ->
-            assertNull(fcmSubscriptionSection(status), "status=$status")
-        }
+    fun unconfiguredHasNoSection() {
+        assertNull(fcmSubscriptionSection(FcmSubscriptionStatus.NotConfigured))
+    }
+
+    /** Google Play 開発者サービスが無い端末では、FCM で起こされず定期取得だけで受信する旨の 1 行だけの区切りを作る。 */
+    @Test
+    fun unavailableShowsPlayServicesAbsentLine() {
+        val section = assertNotNull(fcmSubscriptionSection(FcmSubscriptionStatus.Unavailable))
+
+        assertEquals("FCM の購読", section.heading)
+        assertEquals(
+            listOf("Google Play 開発者サービス: なし（FCM で起こされず、定期取得だけで受信する）"),
+            section.lines,
+        )
     }
 
     /** 区切りは「FCM の購読」の見出しで、Google Play 開発者サービスの有無・購読の記録・自動の初期化を順に並べる。 */

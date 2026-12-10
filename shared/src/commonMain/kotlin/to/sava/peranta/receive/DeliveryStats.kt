@@ -25,11 +25,11 @@ data class MillisSpread(val medianMillis: Long, val maxMillis: Long)
  * 1 つの期間の受信経路の計測の集計（§10.5）。合否は持たない。
  *
  * FCM に起こされた回数は、受け口が起こされた時刻が期間に入るものを数え、debug ビルド限定の受け口から起こしたものと
- * 定期取得の回は除く。debug ビルド限定の受け口から起こした回に取りに行ったメッセージは、FCM の経路の受信処理として
- * 経路の比較に数える。
- * やり直しの仕事と定期取得で取りに行ったメッセージも、経路の比較では FCM の経路として数える（[comparedRouteOf]）。
- * メッセージの経路の比較は、同じ payload（id と改版）の受信処理をまとめ、先着の時刻が期間に入るものを数える。
- * 先着は新規に処理した（[DeliveryOutcome.PROCESSED]）記録とし、無ければ最も早く受信処理へ渡した記録とする。
+ * 定期取得の回は除く。定期取得の回数は、取りに行き始めた時刻が期間に入るものを数える。
+ * メッセージの届き方は、同じ payload（id と改版）の受信処理をまとめ、先着の記録の経路で数える。先着の時刻が期間に
+ * 入るものを数える。先着は新規に処理した（[DeliveryOutcome.PROCESSED]）記録とし、無ければ最も早く受信処理へ渡した
+ * 記録とする。debug ビルド限定の受け口から起こした回に取りに行ったメッセージは、FCM の経路の受信処理として記録される
+ * ため、FCM で起こされて届いたものに数える。
  */
 data class DeliveryStats(
     val period: DeliveryStatsPeriod,
@@ -47,104 +47,83 @@ data class DeliveryStats(
      * 回は数えず、1 回も無ければ null。
      */
     val wakeDelay: MillisSpread?,
-    /** FCM の経路だけで届いたメッセージの数。 */
-    val fcmOnly: Int,
-    /** UnifiedPush の経路だけで届いたメッセージの数。 */
-    val unifiedPushOnly: Int,
-    /** 両方の経路で届いたメッセージの数。 */
-    val bothRoutes: Int,
-    /** そのうち、FCM の経路が先着だった数。 */
-    val fcmFirst: Int,
-    /** 両方の経路で届き、UnifiedPush が先着だったものについて、FCM の経路で届くまでの差。1 件も無ければ null。 */
-    val fcmLateLag: MillisSpread?,
-    /** 両方の経路で届き、FCM が先着だったものについて、UnifiedPush の経路で届くまでの差。1 件も無ければ null。 */
-    val unifiedPushLateLag: MillisSpread?,
+    /** 定期取得の回数。 */
+    val periodicRuns: Int,
+    /** そのうち、取りに行けなかった回数（[failedWakes] と同じ判定）。 */
+    val failedPeriodicRuns: Int,
+    /** 先着が FCM で起こされた取得だったメッセージの数。 */
+    val arrivedByFcm: Int,
+    /** 先着がやり直しの仕事の取得だったメッセージの数。 */
+    val arrivedByRetry: Int,
+    /** 先着が定期取得だったメッセージの数。 */
+    val arrivedByPeriodic: Int,
+    /**
+     * 先着が定期取得だったメッセージの、受信処理へ渡した時刻 − payload の送った時刻。送信端末と受信端末の時計の
+     * ずれを含み、負にもなる。送った時刻が無いものは数えず、1 件も無ければ null。
+     */
+    val periodicArrivalDelay: MillisSpread?,
 ) {
     /** 期間に数えるものが 1 件でもあるか。 */
-    val hasRecords: Boolean get() = fcmWakes > 0 || fcmOnly + unifiedPushOnly + bothRoutes > 0
+    val hasRecords: Boolean
+        get() = fcmWakes > 0 || periodicRuns > 0 || arrivedByFcm + arrivedByRetry + arrivedByPeriodic > 0
 }
 
 /** [records] を、[now] を終わりとする各期間（[DeliveryStatsPeriod]）で集計する（§10.5）。 */
 fun deliveryStats(records: List<DeliveryRecord>, now: Long): List<DeliveryStats> {
-    val wakes = records.filterIsInstance<FcmWakeRecord>().filter { it.source == WakeSource.FCM }
-    val arrivals = messageArrivals(records.filterIsInstance<ReceivedMessageRecord>())
+    val wakes = records.filterIsInstance<FcmWakeRecord>()
+    val fcmWakes = wakes.filter { it.source == WakeSource.FCM }
+    val periodicRuns = wakes.filter { it.source == WakeSource.PERIODIC }
+    val firstArrivals = firstArrivalsOf(records.filterIsInstance<ReceivedMessageRecord>())
     return DeliveryStatsPeriod.entries.map { period ->
         val since = now - period.millis
         statsOf(
             period = period,
-            wakes = wakes.filter { it.receivedAtEpochMillis >= since },
-            arrivals = arrivals.filter { it.first.receivedAtEpochMillis >= since },
+            fcmWakes = fcmWakes.filter { it.receivedAtEpochMillis >= since },
+            periodicRuns = periodicRuns.filter { it.receivedAtEpochMillis >= since },
+            firstArrivals = firstArrivals.filter { it.receivedAtEpochMillis >= since },
         )
     }
 }
 
 /**
- * 経路の比較で [route] を数える側。取りに行ったもの（FCM・やり直し・定期取得）は FCM の経路にまとめ、UnifiedPush と
- * 比べる。
+ * 同じ payload（id と改版）の受信処理をまとめ、それぞれの先着の記録を返す。UnifiedPush の経路の記録はまとめる前に
+ * 除く。復号に至らなかった記録は payload が無くまとめられないため除く。先着は新規に処理した記録のうち最も早いもの、
+ * 無ければ最も早く受信処理へ渡した記録とする。
  */
-private fun comparedRouteOf(route: DeliveryRoute): DeliveryRoute = when (route) {
-    DeliveryRoute.UNIFIED_PUSH -> DeliveryRoute.UNIFIED_PUSH
-    DeliveryRoute.FCM, DeliveryRoute.RETRY, DeliveryRoute.PERIODIC -> DeliveryRoute.FCM
-}
-
-/**
- * 同じ payload の受信処理をまとめたもの。[first] は先着の記録、[firstRoute] は先着の経路、[routes] は届いた経路、
- * [secondRouteLagMillis] は先着からもう一方の経路で最初に届くまでの差（両方で届いたときだけ持つ）。経路はどれも
- * 比較で数える側（[comparedRouteOf]）で持つ。
- */
-private class MessageArrival(
-    val first: ReceivedMessageRecord,
-    val firstRoute: DeliveryRoute,
-    val routes: Set<DeliveryRoute>,
-    val secondRouteLagMillis: Long?,
-)
-
-/** payload を持つ記録を、payload の id と改版でまとめる。復号に至らなかった記録は比べられないため除く。 */
-private fun messageArrivals(messages: List<ReceivedMessageRecord>): List<MessageArrival> =
-    messages.filter { it.payloadId != null }
+private fun firstArrivalsOf(messages: List<ReceivedMessageRecord>): List<ReceivedMessageRecord> =
+    messages.filter { it.route != DeliveryRoute.UNIFIED_PUSH && it.payloadId != null }
         .groupBy { it.payloadId to it.revision }
         .values
         .map { group ->
-            val first = group.filter { it.outcome == DeliveryOutcome.PROCESSED }
-                .minByOrNull { it.receivedAtEpochMillis }
+            group.filter { it.outcome == DeliveryOutcome.PROCESSED }.minByOrNull { it.receivedAtEpochMillis }
                 ?: group.minBy { it.receivedAtEpochMillis }
-            val firstRoute = comparedRouteOf(first.route)
-            MessageArrival(
-                first = first,
-                firstRoute = firstRoute,
-                routes = group.mapTo(HashSet()) { comparedRouteOf(it.route) },
-                secondRouteLagMillis = group.filter { comparedRouteOf(it.route) != firstRoute }
-                    .minOfOrNull { it.receivedAtEpochMillis }
-                    ?.let { it - first.receivedAtEpochMillis },
-            )
         }
 
 private fun statsOf(
     period: DeliveryStatsPeriod,
-    wakes: List<FcmWakeRecord>,
-    arrivals: List<MessageArrival>,
+    fcmWakes: List<FcmWakeRecord>,
+    periodicRuns: List<FcmWakeRecord>,
+    firstArrivals: List<ReceivedMessageRecord>,
 ): DeliveryStats {
-    val both = arrivals.filter { it.routes.size > 1 }
-    val highPriority = wakes.filter { it.originalPriority == FcmPriority.HIGH }
+    val highPriority = fcmWakes.filter { it.originalPriority == FcmPriority.HIGH }
+    val arrivedByPeriodic = firstArrivals.filter { it.route == DeliveryRoute.PERIODIC }
     return DeliveryStats(
         period = period,
-        fcmWakes = wakes.size,
+        fcmWakes = fcmWakes.size,
         highPriorityWakes = highPriority.size,
         downgradedWakes = highPriority.count { it.priority == FcmPriority.NORMAL },
-        failedWakes = wakes.count { it.result in FAILED_WAKE_RESULTS },
-        wakeDelay = wakes.mapNotNull(::wakeDelayMillis).spreadOrNull(),
-        fcmOnly = arrivals.count { it.routes == setOf(DeliveryRoute.FCM) },
-        unifiedPushOnly = arrivals.count { it.routes == setOf(DeliveryRoute.UNIFIED_PUSH) },
-        bothRoutes = both.size,
-        fcmFirst = both.count { it.firstRoute == DeliveryRoute.FCM },
-        fcmLateLag = both.secondRouteLagsAfter(DeliveryRoute.UNIFIED_PUSH).spreadOrNull(),
-        unifiedPushLateLag = both.secondRouteLagsAfter(DeliveryRoute.FCM).spreadOrNull(),
+        failedWakes = fcmWakes.count { it.result in FAILED_WAKE_RESULTS },
+        wakeDelay = fcmWakes.mapNotNull(::wakeDelayMillis).spreadOrNull(),
+        periodicRuns = periodicRuns.size,
+        failedPeriodicRuns = periodicRuns.count { it.result in FAILED_WAKE_RESULTS },
+        arrivedByFcm = firstArrivals.count { it.route == DeliveryRoute.FCM },
+        arrivedByRetry = firstArrivals.count { it.route == DeliveryRoute.RETRY },
+        arrivedByPeriodic = arrivedByPeriodic.size,
+        periodicArrivalDelay = arrivedByPeriodic
+            .mapNotNull { record -> record.sentAtEpochMillis?.let { record.receivedAtEpochMillis - it } }
+            .spreadOrNull(),
     )
 }
-
-/** [firstRoute] が先着だったものの、もう一方の経路で届くまでの差。 */
-private fun List<MessageArrival>.secondRouteLagsAfter(firstRoute: DeliveryRoute): List<Long> =
-    filter { it.firstRoute == firstRoute }.mapNotNull { it.secondRouteLagMillis }
 
 /** 起こされるまでの遅れ。元メッセージの時刻が無ければ null。 */
 private fun wakeDelayMillis(wake: FcmWakeRecord): Long? =

@@ -6,6 +6,10 @@ import to.sava.peranta.ui.setup.ReceiveSetupSteps
 /** 受信経路の計測の表示のうち、FCM の購読の区切りの見出し。 */
 private const val FCM_SUBSCRIPTION_HEADING: String = "FCM の購読"
 
+/** Google Play 開発者サービスが無い端末の、FCM の購読の区切りの行。 */
+private const val PLAY_SERVICES_ABSENT_LINE: String =
+    "Google Play 開発者サービス: なし（FCM で起こされず、定期取得だけで受信する）"
+
 /** 購読の記録が無い・別の topic を指すときに添える文。UnifiedPush の登録し直しでエンドポイントが払い出され、購読の突き合わせが走る。 */
 private val FCM_RESUBSCRIBE_GUIDANCE: String =
     "受信のセットアップ ${ReceiveSetupSteps.referenceTo(ReceiveSetupSteps.UNIFIED_PUSH_ID)}で登録し直すと、購読をやり直します。"
@@ -38,7 +42,7 @@ private val RESUBSCRIBE_RECORD_CHECKS = setOf(FcmRecordCheck.DIFFERS, FcmRecordC
 /** 動作チェックの受信経路の計測に出す FCM の購読の状態（§10.5）。 */
 internal sealed interface FcmSubscriptionStatus {
 
-    /** Google Play 開発者サービスが無く、FCM を使わない。 */
+    /** 取りに行ける設定が揃っているが、Google Play 開発者サービスが無く、FCM で起こされない（定期取得だけで受信する）。 */
     data object Unavailable : FcmSubscriptionStatus
 
     /** 取りに行ける設定が揃っておらず、購読すべき topic が無い。 */
@@ -56,18 +60,23 @@ internal sealed interface FcmSubscriptionStatus {
  * サービスの有無・購読の記録の照合・トークンの自動の初期化の状態を並べる。記録が無い・別の topic を指すときは、
  * 受信のセットアップで登録し直すと購読をやり直す旨を添える。topic は出さない。
  *
- * FCM を使わない端末（Google Play 開発者サービスが無い・購読すべき topic が無い）では null を返す。このとき受信経路の
- * 計測の表示そのものを出さない。
+ * Google Play 開発者サービスが無い端末（[FcmSubscriptionStatus.Unavailable]）では、FCM で起こされず定期取得だけで
+ * 受信する旨の 1 行だけを出す。購読すべき topic が無い端末（[FcmSubscriptionStatus.NotConfigured]）では null を返す。
+ * このとき受信経路の計測の表示そのものを出さない。
  */
-internal fun fcmSubscriptionSection(status: FcmSubscriptionStatus): HealthReportSection? {
-    val expected = status as? FcmSubscriptionStatus.Expected ?: return null
-    return HealthReportSection(
+internal fun fcmSubscriptionSection(status: FcmSubscriptionStatus): HealthReportSection? = when (status) {
+    FcmSubscriptionStatus.NotConfigured -> null
+    FcmSubscriptionStatus.Unavailable -> HealthReportSection(
+        heading = FCM_SUBSCRIPTION_HEADING,
+        lines = listOf(PLAY_SERVICES_ABSENT_LINE),
+    )
+    is FcmSubscriptionStatus.Expected -> HealthReportSection(
         heading = FCM_SUBSCRIPTION_HEADING,
         lines = listOfNotNull(
             "Google Play 開発者サービス: あり",
-            "購読の記録: ${recordState(expected.record)}",
-            "トークンの自動の初期化: ${autoInitState(expected.autoInitEnabled)}",
-            FCM_RESUBSCRIBE_GUIDANCE.takeIf { expected.record in RESUBSCRIBE_RECORD_CHECKS },
+            "購読の記録: ${recordState(status.record)}",
+            "トークンの自動の初期化: ${autoInitState(status.autoInitEnabled)}",
+            FCM_RESUBSCRIBE_GUIDANCE.takeIf { status.record in RESUBSCRIBE_RECORD_CHECKS },
         ),
     )
 }
