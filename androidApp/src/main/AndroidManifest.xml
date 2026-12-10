@@ -34,8 +34,9 @@
             android:roundIcon="@mipmap/ic_launcher_round"
             android:supportsRtl="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <!-- FCM のトークンを起動時に自動で作らない。受信を設定していない端末では Google と通信せず、
-             受信を設定した端末で購読するときにだけアプリから自動の初期化を有効にする。 -->
+        <!-- FCM のトークンを起動時に自動で作らない。受信の準備が揃わない端末（ペアリング前など）では Google と
+             通信せず、購読するときにだけアプリから自動の初期化を有効にする。ペアリング済みの端末は受信 topic を
+             持つため、受信端末として購読する。 -->
         <meta-data
                 android:name="firebase_messaging_auto_init_enabled"
                 android:value="false"/>
@@ -106,15 +107,13 @@
                 android:name="to.sava.peranta.android.NotificationDismissReceiver"
                 android:exported="false"/>
 
+        <!-- アプリを更新した直後の受け口。FCM の購読と定期取得の仕事を突き合わせ、presence を告知する。
+             システムが自分のパッケージへだけ送るため、外へは開かない。 -->
         <receiver
-                android:name="to.sava.peranta.android.PerantaUnifiedPushReceiver"
-                android:enabled="true"
-                android:exported="true">
+                android:name="to.sava.peranta.android.PerantaPackageReplacedReceiver"
+                android:exported="false">
             <intent-filter>
-                <action android:name="org.unifiedpush.android.connector.MESSAGE"/>
-                <action android:name="org.unifiedpush.android.connector.UNREGISTERED"/>
-                <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT"/>
-                <action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>
         </receiver>
 

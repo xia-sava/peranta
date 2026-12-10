@@ -49,7 +49,6 @@ data class PerantaConfig(
     val receiveTopic: String? = null,
     val controlTopic: String? = null,
     val blobTopic: String? = null,
-    val unifiedPushEndpoint: String? = null,
     val sendEnabled: Boolean = false,
     val smsDirectReceive: Boolean = true,
     val forwardWorkProfileNotifications: Boolean = false,
@@ -83,12 +82,12 @@ data class PerantaConfig(
             !receiveTopic.isNullOrBlank()
 
     /**
-     * UnifiedPush 経由で受信・復号できるだけの設定が揃っているか。
+     * 受け取ったものを復号して表示できるだけの設定が揃っているか。
      * 復号（共有鍵・keyId）と表示名（端末名）に必要な項目のみを見る。
      * 宛先検証に使う deviceId は初回アクセス時に自動生成するため要件に含めない。
-     * ntfy への接続はディストリビュータ（ntfy アプリ）が担うため host/token/topic は要件に含めない。
+     * ntfy への接続（host/token/topic）は見ない。取りに行けるかは [isReadyForReceive] で見る。
      */
-    val isReadyForUnifiedPushReceive: Boolean
+    val isReadyToDecrypt: Boolean
         get() = !deviceName.isNullOrBlank() &&
             !sharedKeyBase64.isNullOrBlank() &&
             !keyId.isNullOrBlank()

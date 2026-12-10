@@ -59,8 +59,9 @@ class FcmRelease internal constructor(
  * FCM で起こされたときの取得と、定期取得と、FCM の購読の管理（§3.2「FCM 経由」）。判断は [PollWake] と
  * [FcmSubscriptionSync] が持ち、ここは Android と Firebase と WorkManager への配線だけを持つ。
  *
- * 購読を始めるときにだけ FCM のトークンを自動で作って保つよう切り替え、受信を設定していない端末では Google と
- * 通信しない（マニフェストで自動の初期化を止めている）。Google Play 開発者サービスの無い端末では FCM に触れない。
+ * 購読を始めるときにだけ FCM のトークンを自動で作って保つよう切り替え、受信の準備（[pollReceiveTopicOf]）が揃わない
+ * 端末（ペアリング前など）では Google と通信しない（マニフェストで自動の初期化を止めている）。受信 topic はどの端末も
+ * 持つため、ペアリング済みの端末は受信端末として購読する。Google Play 開発者サービスの無い端末では FCM に触れない。
  */
 object PerantaFcm {
 

@@ -9,6 +9,7 @@ import to.sava.peranta.config.messageCipher
 import to.sava.peranta.model.PresencePayload
 import to.sava.peranta.net.KtorNtfyClient
 import to.sava.peranta.net.createNtfyHttpClient
+import to.sava.peranta.net.httpBaseUrl
 import to.sava.peranta.platform.ioDispatcher
 import to.sava.peranta.roster.PresenceAnnouncer
 import to.sava.peranta.roster.PresenceSource
@@ -49,7 +50,7 @@ fun requestPresenceReannounce(context: Context) {
 
 /**
  * control topic へ自端末の presence を告知する（§3.5）。
- * 起動時（[PerantaReceive.prime]）とエンドポイント確定時（[PerantaUnifiedPushReceiver.onNewEndpoint]）に呼び、
+ * 起動時（[PerantaReceive.prime]）とアプリの更新直後（[PerantaPackageReplacedReceiver]）に呼び、
  * 告知を終えるまで待つ。[requestPresenceReannounce] の告知とも直列化し、同一内容の連続 announce は抑止する。
  * 設定が足りなければ（[androidPresenceSource]）何もしない。best-effort で、失敗しても伝播させない。
  */
@@ -71,9 +72,10 @@ private fun loadPresenceSource(context: Context): PresenceSource? {
 
 /**
  * Android の設定から、presence の告知に載せる自端末の情報を組む（§3.5）。
- * control topic・UnifiedPush のエンドポイント URL・端末名・共有鍵・keyId のいずれかが未設定なら null を返し、
+ * control topic・受信 topic・端末名・共有鍵・keyId のいずれかが未設定なら null を返し、
  * そのときは [deviceId] を呼ばない（端末 ID を確定させない）。
- * 表示能力は受信設定の充足で決まり、コマンド実行能力は通知捕捉（NLS）の実接続（[canCommand]）で決まる。
+ * エンドポイントはサーバのベース URL に受信 topic を連ねたもの（Desktop と同じ形、§8）。
+ * 表示能力は復号に要る設定の充足で決まり、コマンド実行能力は通知捕捉（NLS）の実接続（[canCommand]）で決まる。
  * 返す [PresenceSource.publish] は、設定の control topic と presence を [publish] へ渡す。
  */
 internal fun androidPresenceSource(
@@ -83,15 +85,15 @@ internal fun androidPresenceSource(
     publish: suspend (controlTopic: String, presence: PresencePayload) -> Unit,
 ): PresenceSource? {
     val controlTopic = config.controlTopic ?: return null
-    val endpoint = config.unifiedPushEndpoint ?: return null
+    val receiveTopic = config.receiveTopic ?: return null
     val deviceName = config.deviceName ?: return null
     val keyId = config.keyId ?: return null
     if (config.sharedKeyBase64 == null) return null
     return PresenceSource(
         deviceId = deviceId(),
         deviceName = deviceName,
-        endpoint = endpoint,
-        canDisplay = config.isReadyForUnifiedPushReceive,
+        endpoint = "${config.httpBaseUrl()}/$receiveTopic",
+        canDisplay = config.isReadyToDecrypt,
         canCommand = canCommand,
         sender = config.sendEnabled,
         destination = "$controlTopic|$keyId",

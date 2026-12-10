@@ -86,12 +86,11 @@ fun deliveryStats(records: List<DeliveryRecord>, now: Long): List<DeliveryStats>
 }
 
 /**
- * 同じ payload（id と改版）の受信処理をまとめ、それぞれの先着の記録を返す。UnifiedPush の経路の記録はまとめる前に
- * 除く。復号に至らなかった記録は payload が無くまとめられないため除く。先着は新規に処理した記録のうち最も早いもの、
- * 無ければ最も早く受信処理へ渡した記録とする。
+ * 同じ payload（id と改版）の受信処理をまとめ、それぞれの先着の記録を返す。復号に至らなかった記録は payload が無く
+ * まとめられないため除く。先着は新規に処理した記録のうち最も早いもの、無ければ最も早く受信処理へ渡した記録とする。
  */
 private fun firstArrivalsOf(messages: List<ReceivedMessageRecord>): List<ReceivedMessageRecord> =
-    messages.filter { it.route != DeliveryRoute.UNIFIED_PUSH && it.payloadId != null }
+    messages.filter { it.payloadId != null }
         .groupBy { it.payloadId to it.revision }
         .values
         .map { group ->

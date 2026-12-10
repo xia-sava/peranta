@@ -12,7 +12,7 @@ import kotlin.io.encoding.Base64
  *
  * 端末名は QR に含まれない。[deviceName] を渡した場合は空文字列でもそのまま適用し、
  * null のときは既存設定を引き継ぐ。共有鍵・keyId が揃い端末名が設定済みなら、
- * 適用後に受信ロールが有効になる（[to.sava.peranta.config.PerantaConfig.isReadyForUnifiedPushReceive]）。
+ * 適用後に受け取ったものを復号して表示できるようになる（[to.sava.peranta.config.PerantaConfig.isReadyToDecrypt]）。
  */
 class PairingApplier(private val configRepository: ConfigRepository) {
 

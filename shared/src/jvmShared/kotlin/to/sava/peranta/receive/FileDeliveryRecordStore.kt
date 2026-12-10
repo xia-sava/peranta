@@ -161,20 +161,29 @@ class FileDeliveryRecordStore internal constructor(
     private fun readLinesLocked(): List<String> =
         if (file.exists()) file.readLines() else emptyList()
 
-    /** [lines] を記録へ戻す。空行は飛ばし、壊れた行はログに残して読み飛ばす。 */
-    private fun decode(lines: List<String>): List<DeliveryRecord> =
-        lines.mapIndexedNotNull { index, line ->
+    /**
+     * [lines] を記録へ戻す。空行は飛ばし、壊れた行（今の版が読めない種別・経路の行を含む）は読み飛ばす。
+     * 読み飛ばした行は、件数と最初の行の番号をまとめて 1 行のログに残す。読めない行が多数あってもログを埋めないため。
+     */
+    private fun decode(lines: List<String>): List<DeliveryRecord> {
+        val skipped = mutableListOf<Int>()
+        val records = lines.mapIndexedNotNull { index, line ->
             if (line.isBlank()) {
                 null
             } else {
                 try {
                     json.decodeFromString(DeliveryRecord.serializer(), line)
                 } catch (e: SerializationException) {
-                    log.w { "skipping corrupt delivery record line ${index + 1} (${e::class.simpleName})" }
+                    skipped += index + 1
                     null
                 }
             }
         }
+        skipped.firstOrNull()?.let { first ->
+            log.w { "skipping ${skipped.size} corrupt delivery record line(s), first at line $first" }
+        }
+        return records
+    }
 
     /**
      * 全内容を [records] で置き換える。先に、書き直しの途中で止められて残った一時ファイルを消す。

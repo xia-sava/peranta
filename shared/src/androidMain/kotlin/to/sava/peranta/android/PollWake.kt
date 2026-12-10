@@ -11,7 +11,6 @@ import to.sava.peranta.receive.PollCatchUpResult
 import to.sava.peranta.receive.PollTrigger
 import to.sava.peranta.receive.WakeSource
 import to.sava.peranta.receive.fcmWakeRecordOf
-import to.sava.peranta.roster.topicOf
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -25,16 +24,11 @@ internal val RECEIVER_WAIT: Duration = 9.seconds
 
 /**
  * FCM で起こされたときに取りに行く受信 topic（§3.2「FCM 経由」）。購読すべき FCM topic もこれと同じ。
- * UnifiedPush のエンドポイントの topic で、取りに行って受信処理へ渡せるだけの設定（端末名・共有鍵・keyId に加え、
- * 取りに行く先のホストとアクセストークン、エンドポイント）が揃っていなければ null を返す。
- * [PerantaConfig.isReadyForUnifiedPushReceive] は ntfy への接続を ntfy アプリに任せるためホストとトークンを見ないので、
- * それとは別に持つ。
+ * 設定の受信 topic（§8）で、取りに行って受信処理へ渡せるだけの設定（[PerantaConfig.isReadyForReceive]。端末名・
+ * 共有鍵・keyId に加え、取りに行く先のホストとアクセストークン、受信 topic）が揃っていなければ null を返す。
  */
 internal fun pollReceiveTopicOf(config: PerantaConfig): String? =
-    config.takeIf { it.isReadyForUnifiedPushReceive && it.host.isNotBlank() && !it.accessToken.isNullOrBlank() }
-        ?.unifiedPushEndpoint
-        ?.let(::topicOf)
-        ?.takeIf { it.isNotBlank() }
+    config.receiveTopic?.takeIf { config.isReadyForReceive }
 
 /** 取りに行ってよいか（[pollReceiveGate] の判断）。 */
 internal sealed interface PollReceiveGate {
@@ -89,13 +83,13 @@ internal fun pollReceiveTopicUnlessClosed(closed: Boolean, config: PerantaConfig
 
 /**
  * 取りに行って受け取ったメッセージを受信処理へ渡せない理由。渡せるなら null。受信を閉じたあと（[closed]）と、
- * 復号と表示に要る設定（[PerantaConfig.isReadyForUnifiedPushReceive]）が無いときは渡せない。渡せないときは、
+ * 復号と表示に要る設定（[PerantaConfig.isReadyToDecrypt]）が無いときは渡せない。渡せないときは、
  * 渡し終えた扱いにしないよう呼び出し側が例外にする。
  */
 internal fun pollDeliveryBlocker(closed: Boolean, config: PerantaConfig): String? =
     when {
         closed -> "receive closed"
-        !config.isReadyForUnifiedPushReceive -> "receive not configured"
+        !config.isReadyToDecrypt -> "receive not configured"
         else -> null
     }
 

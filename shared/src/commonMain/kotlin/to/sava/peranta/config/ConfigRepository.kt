@@ -10,6 +10,7 @@ import to.sava.peranta.filter.FilterRule
 import to.sava.peranta.filter.decodeFilterRules
 import to.sava.peranta.filter.encodeFilterRules
 import to.sava.peranta.net.isNtfyTopicName
+import to.sava.peranta.roster.topicOf
 import kotlin.uuid.Uuid
 
 /**
@@ -41,7 +42,6 @@ class ConfigRepository(
             receiveTopic = settings.getStringOrNull(KEY_RECEIVE_TOPIC),
             controlTopic = settings.getStringOrNull(KEY_CONTROL_TOPIC),
             blobTopic = settings.getStringOrNull(KEY_BLOB_TOPIC),
-            unifiedPushEndpoint = settings.getStringOrNull(KEY_UNIFIED_PUSH_ENDPOINT),
             sendEnabled = settings.getBoolean(KEY_SEND_ENABLED, false),
             smsDirectReceive = settings.getBoolean(KEY_SMS_DIRECT_RECEIVE, true),
             forwardWorkProfileNotifications = settings.getBoolean(KEY_FORWARD_WORK_PROFILE, false),
@@ -63,6 +63,9 @@ class ConfigRepository(
      * 設定を全キー書き戻しで保存する。[updateFilterRules] と同じ排他ロックを取り、
      * 端末内で並行する load→変更→save と updateFilterRules（mute/unmute）の書き込みが
      * 互いを破壊しないようにする（詳細は [configMutex] を参照）。
+     *
+     * 受信 topic は、[PerantaConfig.receiveTopic] が null なら保存済みの値を残す。受信 topic は FCM の購読・カーソル・
+     * 送信端末のロスターと結びついており（§8）、消えると次の確定（[ensureReceiveTopic]）で別の topic が採番されるため。
      */
     fun save(config: PerantaConfig): Unit = runBlocking {
         configMutex.withLock { saveLocked(config) }
@@ -77,10 +80,9 @@ class ConfigRepository(
         putOrRemove(KEY_DEVICE_ID, config.deviceId)
         putOrRemove(KEY_DEVICE_NAME, config.deviceName)
         putOrRemove(KEY_KEY_ID, config.keyId)
-        putOrRemove(KEY_RECEIVE_TOPIC, config.receiveTopic)
+        config.receiveTopic?.let { settings.putString(KEY_RECEIVE_TOPIC, it) }
         putOrRemove(KEY_CONTROL_TOPIC, config.controlTopic)
         putOrRemove(KEY_BLOB_TOPIC, config.blobTopic)
-        putOrRemove(KEY_UNIFIED_PUSH_ENDPOINT, config.unifiedPushEndpoint)
         settings.putBoolean(KEY_SEND_ENABLED, config.sendEnabled)
         settings.putBoolean(KEY_SMS_DIRECT_RECEIVE, config.smsDirectReceive)
         settings.putBoolean(KEY_FORWARD_WORK_PROFILE, config.forwardWorkProfileNotifications)
@@ -114,15 +116,6 @@ class ConfigRepository(
             SECRET_NAMES.forEach { secretStore.clearSecret(it) }
             settings.clear()
         }
-    }
-
-    /**
-     * UnifiedPush のエンドポイントを記録する（null なら消す、§8）。ディストリビュータからの通知は設定の画面の保存と
-     * 並行して届くため、[save] のように全項目を書き戻すと画面で変えた設定を巻き戻しかねない。この 1 項目だけを
-     * [save] と共通のロックの下で書き換える。
-     */
-    fun recordUnifiedPushEndpoint(endpoint: String?): Unit = runBlocking {
-        configMutex.withLock { putOrRemove(KEY_UNIFIED_PUSH_ENDPOINT, endpoint) }
     }
 
     /**
@@ -172,12 +165,35 @@ class ConfigRepository(
             ?: emptyList()
 
     /**
-     * 自分の受信 topic を返す。未設定、または保存値が ntfy の topic 名の規則（[isNtfyTopicName]）に
-     * 合わないときは、端末名から生成して永続化する（§8）。規則に合う保存値は変えない。
+     * 自分の受信 topic を確定して返す（§8）。[save] と共通の排他（[configMutex]）の中で、次の順に行う。
+     * 1. タイムライン履歴の保持日数を確定する（[ensureTimelineRetentionDays]）。インストール直後かを「設定が 1 件も
+     *    無いか」で見るため、受信 topic を書くより先に済ませる。
+     * 2. 保存済みの受信 topic が ntfy の topic 名の規則（[isNtfyTopicName]）に合えば、それを使う。
+     * 3. 保存済みの受信 topic が無い、または規則に合わなければ、旧版の Android が UnifiedPush のエンドポイントとして保存した値から topic を取り出し
+     *    （[legacyEndpointTopic]）、規則に合えばそれを引き継ぐ。FCM の購読・カーソル・送信端末のロスターがその topic の
+     *    まま続く。合わなければ [generateReceiveTopic] で採番する。Android は [deviceName] を渡さず名前部を持たない
+     *    topic にし、Desktop は端末名を渡して名前部つきの topic にする。
+     * 4. 旧版のエンドポイントの値を消す。
      */
-    fun ensureReceiveTopic(deviceName: String): String =
-        settings.getStringOrNull(KEY_RECEIVE_TOPIC)?.takeIf(::isNtfyTopicName)
-            ?: generateReceiveTopic(deviceName).also { settings.putString(KEY_RECEIVE_TOPIC, it) }
+    fun ensureReceiveTopic(deviceName: String? = null): String = runBlocking {
+        configMutex.withLock {
+            ensureTimelineRetentionDays()
+            val topic = settings.getStringOrNull(KEY_RECEIVE_TOPIC)?.takeIf(::isNtfyTopicName)
+                ?: (legacyEndpointTopic() ?: generateReceiveTopic(deviceName))
+                    .also { settings.putString(KEY_RECEIVE_TOPIC, it) }
+            settings.remove(LEGACY_KEY_UNIFIED_PUSH_ENDPOINT)
+            topic
+        }
+    }
+
+    /**
+     * 旧版の Android が保存した UnifiedPush のエンドポイントの topic（[topicOf]。`?up=1` などのクエリは落ちる）。
+     * 値が無い、または topic が ntfy の topic 名の規則に合わないときは null。
+     */
+    private fun legacyEndpointTopic(): String? =
+        settings.getStringOrNull(LEGACY_KEY_UNIFIED_PUSH_ENDPOINT)
+            ?.let(::topicOf)
+            ?.takeIf(::isNtfyTopicName)
 
     /**
      * この端末の安定 ID を返す。未設定なら生成して永続化する。
@@ -224,7 +240,6 @@ class ConfigRepository(
         const val KEY_RECEIVE_TOPIC = "receiveTopic"
         const val KEY_CONTROL_TOPIC = "controlTopic"
         const val KEY_BLOB_TOPIC = "blobTopic"
-        const val KEY_UNIFIED_PUSH_ENDPOINT = "unifiedPushEndpoint"
         const val KEY_SEND_ENABLED = "sendEnabled"
         const val KEY_SMS_DIRECT_RECEIVE = "smsDirectReceive"
         const val KEY_FORWARD_WORK_PROFILE = "forwardWorkProfileNotifications"
@@ -258,7 +273,13 @@ class ConfigRepository(
         private val UNUSED_KEYS = listOf("revokedDeviceIds", "selfTestPassedTokenFingerprint")
 
         /**
-         * [save]・[updateFilterRules]・[recordUnifiedPushEndpoint] の書き込みを直列化するロック。
+         * 旧版の Android が UnifiedPush のエンドポイントを保存していたキー。受信 topic の確定（[ensureReceiveTopic]）が
+         * 読んで引き継ぎ、消す。[UNUSED_KEYS] には入れない。引き継ぐ前の保存で消えると、その topic を失うため。
+         */
+        private const val LEGACY_KEY_UNIFIED_PUSH_ENDPOINT = "unifiedPushEndpoint"
+
+        /**
+         * [save]・[updateFilterRules]・[ensureReceiveTopic] の書き込みを直列化するロック。
          * [ConfigRepository] は同じ設定ストアに対して都度生成されるため、インスタンス間で共有できるよう
          * companion に置く。いずれの内部処理も中断を挟まない同期処理のみで、互いを再帰的に
          * 呼び出すこともないため、非再入ロックのままデッドロックは起きない。この前提を崩さないよう、

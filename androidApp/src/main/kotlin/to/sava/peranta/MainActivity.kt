@@ -62,7 +62,6 @@ import to.sava.peranta.android.EXTRA_SCROLL_ITEM_ID
 import to.sava.peranta.android.PerantaFcm
 import to.sava.peranta.android.PerantaReceive
 import to.sava.peranta.android.PerantaSend
-import to.sava.peranta.android.PerantaUnifiedPush
 import to.sava.peranta.android.acceptedSharedStreams
 import to.sava.peranta.android.androidConfigRepository
 import to.sava.peranta.android.eraseCachedAppData
@@ -74,6 +73,7 @@ import to.sava.peranta.android.normalizeScrollItemId
 import to.sava.peranta.android.sharedStreamDisplayName
 import to.sava.peranta.config.PerantaConfig
 import to.sava.peranta.model.AttachmentRef
+import to.sava.peranta.net.httpBaseUrl
 import to.sava.peranta.platform.ioDispatcher
 import to.sava.peranta.platform.platformCapabilities
 import to.sava.peranta.pairing.PairingImportController
@@ -284,7 +284,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        // 消去の途中で作り直されたときは、UnifiedPush の登録や受信の用意をせず、消去中の表示だけを出す（§11）。
+        // 消去の途中で作り直されたときは、FCM の購読の突き合わせや受信の用意をせず、消去中の表示だけを出す（§11）。
         if (erasingAllData) {
             setContent { ErasingScreen() }
             return
@@ -295,14 +295,11 @@ class MainActivity : ComponentActivity() {
         val updater = AndroidUpdater(this, currentVersionCode()).also { this.updater = it }
 
         val importController = PairingImportController(androidConfigRepository())
-        // コマンド受信のための UnifiedPush 登録は役割を問わない（送信ロールの端末も受け口を持つ、§3.4）。
-        if (config.isReadyForUnifiedPushReceive) {
-            PerantaUnifiedPush.register(this)
-        }
         // 画面を開くたびに FCM の購読と定期取得の仕事を設定と突き合わせる（§3.2「FCM 経由」）。要否は中で決める。
+        // コマンドを受けるための購読は役割を問わない（送信ロールの端末も受け口を持つ、§3.4）。
         PerantaFcm.requestSubscriptionSync(this)
         // 受信タイムライン・添付表示・通知権限は受信設定が揃えば送信の可否を問わず有効化する（§10）。
-        val canReceive = config.isReadyForUnifiedPushReceive
+        val canReceive = config.isReadyToDecrypt
         val attachmentUi = if (canReceive) {
             attachmentActions = buildAttachmentActions(config).also {
                 it.restorePendingSaveState(savedInstanceState?.getString(KEY_PENDING_SAVE_BLOB_ID))
@@ -321,7 +318,7 @@ class MainActivity : ComponentActivity() {
         val wizardSetupProvider = AndroidWizardSetupProvider(this, ::requestCompanionAssociation)
         // 受信のセットアップは、受信したものを復号して表示できる設定（端末名・共有鍵・keyId）が揃った端末で使えるようにする。
         // 入口は設定画面のセットアップ状況の受信経路の行。
-        val receiveSetupAvailable = config.isReadyForUnifiedPushReceive
+        val receiveSetupAvailable = config.isReadyToDecrypt
         val sharedFiles = extractSharedFiles(intent)
         val sharedFileNames = sharedFiles.map { sharedStreamDisplayName(it) }
         val sharedText = extractSharedText(intent)
@@ -615,7 +612,7 @@ class MainActivity : ComponentActivity() {
                                     provider = receiveSetupProvider,
                                     externalRefreshKey = resumeTick,
                                     onCopyText = { text, sensitive -> copyText(text, sensitive) },
-                                    receiveEndpoint = config.unifiedPushEndpoint,
+                                    receiveEndpoint = config.receiveTopic?.let { "${config.httpBaseUrl()}/$it" },
                                     showHeader = false,
                                 )
 
@@ -886,8 +883,8 @@ class MainActivity : ComponentActivity() {
      * 端末に残る情報を全て消してアプリを終了する（§11）。次の起動は初期設定から始まる。
      * 通知リスナーはアプリの終了後もシステムが再びつなぎうるが、共有鍵を失った状態では何も送らない。
      *
-     * 消す前に UnifiedPush の登録を解いて受信を閉じるのは、稼働したままだと消したあとの通知が履歴・重複排除キー・
-     * カーソルへ書き戻されるため。端末内の消去をすべて済ませてから、FCM の購読・トークン・インストールを Google 側で
+     * 消す前に受信を閉じるのは、稼働したままだと消したあとの通知が履歴・重複排除キー・カーソルへ書き戻されるため。
+     * 端末内の消去をすべて済ませてから、FCM の購読・トークン・インストールを Google 側で
      * 手放す。通信を待つ後半が終わらなくても、端末内の消去は済んでいる。その待ちの間に終わった裏の処理が書き込んだ
      * ものを消すため、終了の直前に端末内の消去をもう一度行う。
      * 途中で画面が破棄されても止まらないよう、取り消せない文脈で終了まで走らせる。始める前にプロセス全体の消去中の印
@@ -897,7 +894,6 @@ class MainActivity : ComponentActivity() {
         erasingAllData = true
         lifecycleScope.launch {
             withContext(NonCancellable) {
-                PerantaUnifiedPush.unregister(this@MainActivity)
                 PerantaReceive.close()
                 val fcmRelease = PerantaFcm.eraseLocalState(this@MainActivity)
                 eraseDeviceData()

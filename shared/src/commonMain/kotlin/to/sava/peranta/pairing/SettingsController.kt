@@ -81,13 +81,13 @@ class SettingsController(private val repository: ConfigRepository) {
 
     /**
      * 初期設定が完了しているか（いずれかのロールを開始できる状態か）。
-     * 送信・受信（UnifiedPush 受信を含む）のいずれかの readiness が満たされれば完了とみなす。
+     * 送信・受信・復号のいずれかの readiness が満たされれば完了とみなす。
      */
     fun isSetupComplete(): Boolean {
         val config = repository.load()
         return config.isReadyForSend ||
             config.isReadyForReceive ||
-            config.isReadyForUnifiedPushReceive
+            config.isReadyToDecrypt
     }
 
     /**

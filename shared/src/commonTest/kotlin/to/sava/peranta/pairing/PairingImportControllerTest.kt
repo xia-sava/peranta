@@ -47,7 +47,7 @@ class PairingImportControllerTest {
         assertEquals("peranta-control-abc", loaded.controlTopic)
     }
 
-    /** 端末名が設定済みなら、取り込み後に UnifiedPush 受信ロールが成立する。 */
+    /** 端末名が設定済みなら、取り込み後に復号の準備が整う。 */
     @Test
     fun importMakesReceiveRoleReadyWhenDeviceNamePresent() {
         val settings = MapSettings()
@@ -58,7 +58,7 @@ class PairingImportControllerTest {
         controller.import(validUri())
 
         assertTrue(repo.load().hasSharedKey)
-        assertTrue(repo.load().isReadyForUnifiedPushReceive)
+        assertTrue(repo.load().isReadyToDecrypt)
     }
 
     /** 端末名の有無は、入力の有無ではなく取り込み後の設定から判定する（既存値の引き継ぎも有りと数える）。 */
@@ -110,7 +110,7 @@ class PairingImportControllerTest {
 
         val loaded = repo.load()
         assertEquals("phone-1", loaded.deviceName)
-        assertTrue(loaded.isReadyForUnifiedPushReceive)
+        assertTrue(loaded.isReadyToDecrypt)
     }
 
     /** 前後の空白付きで貼り付けられても除去して取り込める。 */

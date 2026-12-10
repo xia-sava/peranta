@@ -22,10 +22,6 @@ const val DELIVERY_RECORD_CAPACITY: Int = 10_000
 /** 受信処理へ渡したメッセージの経路（§3.2）。 */
 @Serializable
 enum class DeliveryRoute {
-    /** UnifiedPush（ntfy アプリ）から渡された。 */
-    @SerialName("unifiedPush")
-    UNIFIED_PUSH,
-
     /** FCM（または debug ビルド限定の受け口）に起こされて、ntfy へ取りに行った。 */
     @SerialName("fcm")
     FCM,

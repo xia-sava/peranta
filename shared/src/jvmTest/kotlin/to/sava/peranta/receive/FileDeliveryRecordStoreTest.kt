@@ -1,10 +1,13 @@
 package to.sava.peranta.receive
 
+import co.touchlab.kermit.Severity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import to.sava.peranta.model.PerantaJson
+import to.sava.peranta.platform.RecordingLogWriter
+import to.sava.peranta.platform.recordingLogger
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -112,6 +115,34 @@ class FileDeliveryRecordStoreTest {
 
         assertEquals(listOf("a", "c"), ids(loaded))
         assertEquals(listOf(line(a), line(c)), file.readLines())
+    }
+
+    /**
+     * 旧版が残した経路 `unifiedPush` の記録は読めない行として読み飛ばし、他の記録を活かす。書き直しでファイルからも
+     * 取り除く。読み飛ばした行が多くても、警告は件数をまとめた 1 行だけにする。
+     */
+    @Test
+    fun legacyUnifiedPushRecordsAreSkippedWithSingleWarning() = runTest {
+        val kept = message(recent, "kept")
+        val legacy = line(message(recent, "legacy")).replace("\"route\":\"fcm\"", "\"route\":\"unifiedPush\"")
+        assertTrue(legacy.contains("\"route\":\"unifiedPush\""), legacy)
+        file.writeText((List(LEGACY_LINES) { legacy } + line(kept)).joinToString("") { "$it\n" })
+        val writer = RecordingLogWriter()
+        val store = FileDeliveryRecordStore(
+            file,
+            RETENTION,
+            DELIVERY_RECORD_CAPACITY,
+            now = { now },
+            log = recordingLogger(writer, "DeliveryRecords"),
+        )
+
+        val loaded = store.loadRecent(now)
+
+        assertEquals(listOf("kept"), ids(loaded))
+        assertEquals(listOf(line(kept)), file.readLines())
+        val warnings = writer.recorded.filter { it.startsWith(Severity.Warn.name) }
+        assertEquals(1, warnings.size, "$warnings")
+        assertTrue(warnings.single().contains("$LEGACY_LINES"), warnings.single())
     }
 
     /** 件数の上限を超えたときは新しいほうから上限まで残し、古いものを落とす。 */
@@ -312,5 +343,8 @@ class FileDeliveryRecordStoreTest {
 
         /** 用意し直すたびの追記件数。稼働中の書き直しの間隔に届かない。 */
         const val APPENDS_PER_SHORT_LIVED_ROUND = 7
+
+        /** 旧版が残した経路 `unifiedPush` の行の数。 */
+        const val LEGACY_LINES = 50
     }
 }

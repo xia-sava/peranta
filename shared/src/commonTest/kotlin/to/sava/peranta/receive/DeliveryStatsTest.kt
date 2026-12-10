@@ -15,7 +15,7 @@ private const val DAY = 24 * HOUR
 /**
  * 受信経路の計測の集計（[deliveryStats]、§10.5）を検証する。期間の境界、引き下げの判定、debug ビルド限定の受け口の
  * 除外、取りに行けなかった回数、起こされるまでの遅れ（時計のずれで負になるものを含む）、定期取得の回数、メッセージごとの
- * 先着の経路、定期取得で届いたものの遅れ、UnifiedPush の経路の記録の除外を確かめる。
+ * 先着の経路、定期取得で届いたものの遅れを確かめる。
  */
 class DeliveryStatsTest {
 
@@ -416,39 +416,6 @@ class DeliveryStatsTest {
 
         assertEquals(Triple(0, 0, 0), arrivedCounts(stats))
         assertFalse(stats.hasRecords)
-    }
-
-    /** UnifiedPush の経路の記録だけなら、何も数えない。 */
-    @Test
-    fun unifiedPushOnlyRecordsAreDropped() {
-        val at = now - HOUR
-        val records = listOf(
-            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "u1"),
-            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "u2"),
-        )
-
-        val stats = day(records)
-
-        assertEquals(Triple(0, 0, 0), arrivedCounts(stats))
-        assertNull(stats.periodicArrivalDelay)
-        assertFalse(stats.hasRecords)
-    }
-
-    /**
-     * UnifiedPush の経路の記録は、まとめる前に捨てる。UnifiedPush が新規に処理した先着でも、同じ payload の FCM 側の
-     * 記録を先着として数える。
-     */
-    @Test
-    fun unifiedPushRecordNeverWinsFirstArrival() {
-        val at = now - HOUR
-        val records = listOf(
-            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "a"),
-            message(at + 1_000, DeliveryRoute.FCM, DeliveryOutcome.DUPLICATE, id = "a"),
-            message(at, DeliveryRoute.UNIFIED_PUSH, DeliveryOutcome.PROCESSED, id = "b"),
-            message(at + 2_000, DeliveryRoute.PERIODIC, DeliveryOutcome.PROCESSED, id = "b"),
-        )
-
-        assertEquals(Triple(1, 0, 1), arrivedCounts(day(records)))
     }
 
     /** 先着が定期取得だったものについて、受信処理へ渡した時刻から送った時刻を引いた遅れの中央値と最大値を出す。 */

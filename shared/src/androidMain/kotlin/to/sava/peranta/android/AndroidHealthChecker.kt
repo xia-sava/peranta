@@ -45,7 +45,7 @@ class AndroidHealthChecker(
                 }
                 workProfileItem(config)?.let { add(it) }
             }
-            if (config.isReadyForUnifiedPushReceive) {
+            if (config.isReadyToDecrypt) {
                 addAll(receiveSetupHealthItems(receiveSetupProvider.items(), onOpenReceiveSetup))
             }
             if (displaysNotifications(config)) {
@@ -75,7 +75,7 @@ class AndroidHealthChecker(
 
     /** 受信して通知を表示する端末か（受信設定が揃っている）。送信端末もエラー通知・受信通知を表示する。 */
     private fun displaysNotifications(config: PerantaConfig): Boolean =
-        config.isReadyForUnifiedPushReceive
+        config.isReadyToDecrypt
 
     private fun notificationListenerItem(): HealthCheckItem {
         val granted = probe.nlsGranted()

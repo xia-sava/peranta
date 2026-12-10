@@ -52,7 +52,7 @@ class PollWakeTest {
         deviceName = "tablet",
         sharedKeyBase64 = "a2V5",
         keyId = "1",
-        unifiedPushEndpoint = "https://peranta.example.com/$current?up=1",
+        receiveTopic = current,
     )
 
     private val fetched = PollCatchUpResult.Fetched(
@@ -323,8 +323,7 @@ class PollWakeTest {
     }
 
     /**
-     * 受信経路の計測は、取りに行ける設定がある端末でだけ記録する（UnifiedPush の経路の受信処理も同じ）。受信を閉じたあとは
-     * 設定に依らず記録しない。
+     * 受信経路の計測は、取りに行ける設定がある端末でだけ記録する。受信を閉じたあとは設定に依らず記録しない。
      */
     @Test
     fun deliveryRecordingRequiresPollSettingsAndOpenReceive() {
@@ -332,7 +331,7 @@ class PollWakeTest {
             Triple("open and ready", false, ready) to true,
             Triple("closed", true, ready) to false,
             Triple("no access token", false, ready.copy(accessToken = null)) to false,
-            Triple("no endpoint", false, ready.copy(unifiedPushEndpoint = null)) to false,
+            Triple("no receive topic", false, ready.copy(receiveTopic = null)) to false,
             Triple("unconfigured", false, PerantaConfig()) to false,
         ).forEach { (case, expected) ->
             val (name, closed, config) = case
@@ -340,9 +339,9 @@ class PollWakeTest {
         }
     }
 
-    /** 取りに行ける設定が揃っていれば、UnifiedPush のエンドポイントの topic（クエリを落としたもの）を返す。 */
+    /** 取りに行ける設定が揃っていれば、設定の受信 topic を返す。 */
     @Test
-    fun pollReceiveTopicIsEndpointTopic() {
+    fun pollReceiveTopicIsConfiguredReceiveTopic() {
         assertEquals(current, pollReceiveTopicOf(ready))
     }
 
@@ -356,8 +355,8 @@ class PollWakeTest {
             "deviceName" to ready.copy(deviceName = null),
             "sharedKey" to ready.copy(sharedKeyBase64 = null),
             "keyId" to ready.copy(keyId = null),
-            "endpoint" to ready.copy(unifiedPushEndpoint = null),
-            "blank endpoint" to ready.copy(unifiedPushEndpoint = ""),
+            "receiveTopic" to ready.copy(receiveTopic = null),
+            "blank receiveTopic" to ready.copy(receiveTopic = ""),
         ).forEach { (missing, config) -> assertNull(pollReceiveTopicOf(config), "missing=$missing") }
     }
 

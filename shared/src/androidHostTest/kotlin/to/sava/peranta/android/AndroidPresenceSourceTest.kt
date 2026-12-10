@@ -17,11 +17,12 @@ import kotlin.test.assertTrue
 class AndroidPresenceSourceTest {
 
     private val ready = PerantaConfig(
+        host = "peranta.example.com",
         deviceName = "phone",
         sharedKeyBase64 = "a2V5",
         keyId = "k1",
         controlTopic = "peranta-control-xyz",
-        unifiedPushEndpoint = "https://peranta.example.com/UPabc",
+        receiveTopic = "peranta-dev-abc",
         sendEnabled = true,
     )
 
@@ -32,15 +33,26 @@ class AndroidPresenceSourceTest {
         publish: suspend (String, PresencePayload) -> Unit = { _, _ -> },
     ) = androidPresenceSource(config, deviceId, canCommand, publish)
 
-    /** 設定が揃っていれば、端末 ID・端末名・UnifiedPush のエンドポイント・送信設定を自端末の情報に載せる。 */
+    /**
+     * 設定が揃っていれば、端末 ID・端末名・エンドポイント・送信設定を自端末の情報に載せる。エンドポイントはサーバの
+     * ベース URL に受信 topic を連ねたもの。
+     */
     @Test
     fun readyConfigBuildsSource() {
         val source = assertNotNull(source())
 
         assertEquals("dev-1", source.deviceId)
         assertEquals("phone", source.deviceName)
-        assertEquals("https://peranta.example.com/UPabc", source.endpoint)
+        assertEquals("https://peranta.example.com/peranta-dev-abc", source.endpoint)
         assertTrue(source.sender)
+    }
+
+    /** 旧版から引き継いだ `up…` の受信 topic も、クエリを付けずにエンドポイントへ載せる（§8）。 */
+    @Test
+    fun inheritedTopicEndpointHasNoQuery() {
+        val source = assertNotNull(source(config = ready.copy(receiveTopic = "upAbc123def456", port = 8443)))
+
+        assertEquals("https://peranta.example.com:8443/upAbc123def456", source.endpoint)
     }
 
     /** 送信が無効（sendEnabled が偽）なら、sender を偽にする。 */
@@ -49,9 +61,9 @@ class AndroidPresenceSourceTest {
         assertFalse(assertNotNull(source(config = ready.copy(sendEnabled = false))).sender)
     }
 
-    /** 受信設定が揃っていれば表示能力を持つ。 */
+    /** 復号に要る設定が揃っていれば表示能力を持つ。 */
     @Test
-    fun readyForUnifiedPushReceiveCanDisplay() {
+    fun readyToDecryptCanDisplay() {
         assertTrue(assertNotNull(source()).canDisplay)
     }
 
@@ -86,7 +98,7 @@ class AndroidPresenceSourceTest {
     fun missingSettingYieldsNullWithoutEnsuringDeviceId() {
         val missing = mapOf(
             "controlTopic" to ready.copy(controlTopic = null),
-            "unifiedPushEndpoint" to ready.copy(unifiedPushEndpoint = null),
+            "receiveTopic" to ready.copy(receiveTopic = null),
             "deviceName" to ready.copy(deviceName = null),
             "sharedKeyBase64" to ready.copy(sharedKeyBase64 = null),
             "keyId" to ready.copy(keyId = null),
@@ -115,7 +127,7 @@ class AndroidPresenceSourceTest {
         val presence = buildPresencePayload(
             deviceId = "dev-1",
             deviceName = "phone",
-            endpoint = "https://peranta.example.com/UPabc",
+            endpoint = "https://peranta.example.com/peranta-dev-abc",
             capabilities = listOf(CAPABILITY_DISPLAY),
             sender = true,
             now = 0,

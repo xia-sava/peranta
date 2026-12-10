@@ -53,20 +53,16 @@ import to.sava.peranta.ui.TimelineActions
 import to.sava.peranta.ui.notificationImage
 import to.sava.peranta.ui.senderIcon
 import to.sava.peranta.ui.shell.RosterUi
-import kotlin.time.Duration.Companion.milliseconds
-
-/** イベントに詰める固定 topic ラベル。エンドポイント URL は秘匿するため運搬に含めない（§16）。 */
-private const val EVENT_TOPIC_LABEL = "unifiedpush"
 
 /**
- * Android 受信側のプロセス内シングルトン。UnifiedPush のコールバックと、FCM で起こされたときの取得
+ * Android 受信側のプロセス内シングルトン。FCM で起こされたときの取得・やり直しの仕事・定期取得
  * （[catchUp]、§3.2「FCM 経由」）から駆動される。
  * 単一の [ReceivePipeline] を保持し、Envelope 文字列の復号 → 宛先検証 → 失効判定 → タイムライン反映を委ね、
  * 反映された通知は OS 通知として表示する（§3.2）。送信側とタイムライン（JSONL）を共有し、
  * 受信・送信・エラーを同一履歴に載せる（§10.1）。
  * StateFlow [items] を UI が購読することで、受信のたびにタイムラインが即時更新される。
  * パイプラインを共有することで seenIds も共有され、並行して届く同一 id メッセージの重複追記を防ぐ。
- * 2 つの経路から同じメッセージが届いても、後から届いた方は重複として捨てられる（§3.4）。
+ * 複数の取得から同じメッセージが届いても、後から届いた方は重複として捨てられる（§3.4）。
  * どの経路から渡したメッセージがどう扱われたかは、受信経路の計測として記録する（§3.2「受信経路の計測」）。
  */
 object PerantaReceive {
@@ -109,7 +105,7 @@ object PerantaReceive {
     suspend fun prime(context: Context) {
         val appContext = context.applicationContext
         val config = androidConfigRepository(appContext).load()
-        if (!config.isReadyForUnifiedPushReceive) {
+        if (!config.isReadyToDecrypt) {
             log.w { "receive not configured; skipping prime" }
             return
         }
@@ -122,7 +118,7 @@ object PerantaReceive {
 
     /**
      * 受信を閉じる（§11「すべての情報の消去」）。受信処理の排他の中でパイプラインを捨てて閉じた印を立て、以後この
-     * プロセスでは受信処理（[handleEnvelope]・[catchUp]）もパイプラインの組み立ても行わない。進行中の受信処理は
+     * プロセスでは受信処理（[catchUp]）もパイプラインの組み立ても行わない。進行中の受信処理は
      * 終わるのを待つ。消したあとに履歴・重複排除キー・カーソルが書き戻らないよう、消去の前に呼ぶ。
      * 閉じたプロセスは開き直さない（消去のあとはアプリを終了する）。
      */
@@ -135,7 +131,7 @@ object PerantaReceive {
     }
 
     /**
-     * 保持中の受信パイプラインを破棄する。次回の [prime] / [handleEnvelope] / [dismissSourceNotification]
+     * 保持中の受信パイプラインを破棄する。次回の [prime] / [catchUp] / [dismissSourceNotification]
      * などで最新設定から作り直される。
      * 設定変更後、Activity 再生成（recreate）だけではプロセス内シングルトンの状態が更新されないため、
      * その直前に呼んで確実に最新設定を反映させる。
@@ -164,31 +160,6 @@ object PerantaReceive {
         }
         if (unchanged) return
         prime(appContext)
-    }
-
-    /**
-     * UnifiedPush で受け取った 1 メッセージ（暗号文 Envelope 文字列）を処理する。
-     * 復号 → 宛先検証 → 失効判定 → タイムライン反映を受信中核に委ね、
-     * 反映されたアイテムを OS 通知として表示する（§3.2）。設定不足なら復号できないため何もしない。
-     * 受信を閉じたあと（[close]）も何もしない。
-     * 処理の結果は受信経路の計測として記録する（[recordReceived]、§3.2「受信経路の計測」）。
-     */
-    suspend fun handleEnvelope(context: Context, rawMessage: String) {
-        val appContext = context.applicationContext
-        val config = androidConfigRepository(appContext).load()
-        if (!config.isReadyForUnifiedPushReceive) {
-            log.w { "receive not configured; dropping incoming message" }
-            return
-        }
-        mutex.withLock {
-            val held = pipelineLocked(appContext, config) ?: run {
-                log.i { "receive closed; dropping incoming message" }
-                return
-            }
-            val receivedAt = nowEpochMillis()
-            val outcome = held.handleEvent(eventFor(rawMessage, receivedAt))
-            recordReceived(appContext, config, DeliveryRoute.UNIFIED_PUSH, receivedAt, outcome)
-        }
     }
 
     /**
@@ -319,7 +290,7 @@ object PerantaReceive {
      * 表示中のミラー通知だけを、音を鳴らさずに出し直す（[AndroidNotificationPresenter.refresh]）。
      * 通知で知らせない設定のときは何もしない。
      *
-     * 表示内容が変わったときは、この呼び出しの中で出し直す。UnifiedPush・FCM に起こされた受信枠（§3.2）の中で
+     * 表示内容が変わったときは、この呼び出しの中で出し直す。FCM に起こされた受信枠（§3.2）の中で
      * 済ませるためで、載せ済みの画像・送信者アイコンは取得済みのものだけを通信せずに引き継ぐ。
      * この出し直しに失敗しても、後から届いた画像の取得は続ける。
      * 後から届いた画像と送信者アイコンは裏で取得する（[refreshWithFetchedImages]）。
@@ -399,17 +370,6 @@ object PerantaReceive {
         PerantaSend.timelineFeed.items.value.asSequence()
             .filterIsInstance<ReceivedNotification>()
             .firstOrNull { it.id == itemId }
-
-    /**
-     * UnifiedPush で受け取った Envelope 文字列を受信イベントに包む。UnifiedPush は ntfy のメッセージ id と時刻を
-     * 運ばないため、id は空とし、時刻には受け取った時刻 [receivedAtEpochMillis] を [NtfyEvent.time] と同じ UNIX 秒で入れる。
-     */
-    private fun eventFor(rawMessage: String, receivedAtEpochMillis: Long): NtfyEvent = NtfyEvent(
-        id = "",
-        time = receivedAtEpochMillis.milliseconds.inWholeSeconds,
-        topic = EVENT_TOPIC_LABEL,
-        message = rawMessage,
-    )
 
     /**
      * [route] から [receivedAtEpochMillis] に受信処理へ渡したメッセージの結果 [outcome] を、受信経路の計測として
@@ -514,7 +474,7 @@ object PerantaReceive {
         mutex.withLock {
             if (pipeline != null) return
             val config = androidConfigRepository(appContext).load()
-            if (!config.isReadyForUnifiedPushReceive) return
+            if (!config.isReadyToDecrypt) return
             pipelineLocked(appContext, config)
         }
     }
@@ -606,22 +566,10 @@ object PerantaReceive {
      */
     private suspend fun reportCommandProblem(appContext: Context, kind: ErrorKind, message: String) {
         val config = androidConfigRepository(appContext).load()
-        if (!config.isReadyForUnifiedPushReceive) {
+        if (!config.isReadyToDecrypt) {
             reportError(appContext, message)
             return
         }
         mutex.withLock { pipelineLocked(appContext, config)?.reportError(kind, message) }
-    }
-
-    /** UnifiedPush メッセージ処理をエラーで落とさないためのラッパ。例外はログに残す。 */
-    suspend fun handleEnvelopeCatching(context: Context, rawMessage: String) {
-        try {
-            handleEnvelope(context, rawMessage)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (error: Exception) {
-            // 例外そのものは流さない。ktor の例外メッセージには接続先 URL（＝完全な topic）が載る（§11）。
-            log.w { "failed to handle incoming unifiedpush message (${error::class.simpleName})" }
-        }
     }
 }

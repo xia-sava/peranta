@@ -310,9 +310,9 @@ class SettingsControllerTest {
         assertFalse(controller.isSetupComplete())
     }
 
-    /** 初期設定完了判定: UnifiedPush 受信ロールが成立すれば完了。 */
+    /** 初期設定完了判定: 復号の準備が整えば完了。 */
     @Test
-    fun isSetupCompleteTrueWhenUnifiedPushReceiveReady() {
+    fun isSetupCompleteTrueWhenReadyToDecrypt() {
         val (controller, _) = controllerWith(
             PerantaConfig(
                 deviceName = "tablet",
@@ -326,7 +326,7 @@ class SettingsControllerTest {
     /**
      * 初期設定完了判定: 送信ロール（isReadyForSend）のみが成立すれば完了。
      * receiveTopic を持たないため isReadyForReceive は不成立、
-     * host あり (token/鍵あり)なので isReadyForUnifiedPushReceive とは重複しない別枝であることを確認する。
+     * host あり (token/鍵あり)なので isReadyToDecrypt とは重複しない別枝であることを確認する。
      */
     @Test
     fun isSetupCompleteTrueWhenOnlySendReady() {
@@ -345,7 +345,7 @@ class SettingsControllerTest {
 
     /**
      * 初期設定完了判定: 受信ロール（isReadyForReceive）のみが成立すれば完了。
-     * receiveTopic を明示的に持つ点で、UnifiedPush 受信 readiness（receiveTopic 不問）とは別の枝である。
+     * receiveTopic を明示的に持つ点で、復号の readiness（receiveTopic 不問）とは別の枝である。
      */
     @Test
     fun isSetupCompleteTrueWhenOnlyReceiveReady() {

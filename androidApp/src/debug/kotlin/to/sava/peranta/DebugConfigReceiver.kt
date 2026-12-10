@@ -8,6 +8,7 @@ import to.sava.peranta.config.PerantaConfig
 import to.sava.peranta.filter.FilterMode
 import to.sava.peranta.filter.FilterRule
 import to.sava.peranta.filter.RuleAction
+import to.sava.peranta.net.isNtfyTopicName
 
 /**
  * debug ビルド限定の設定注入口（§16）。adb `am broadcast -a to.sava.peranta.DEBUG_CONFIG` から
@@ -46,8 +47,8 @@ class DebugConfigReceiver : BroadcastReceiver() {
             ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
             ?: otpSenderPackages,
         filterRules = mergeRules(filterRules, intent),
-        // ディストリビュータを介さずに受信 topic を置く。DEBUG_POLL（§16）で取りに行く先になる。
-        unifiedPushEndpoint = intent.getStringExtra("endpoint") ?: unifiedPushEndpoint,
+        // 受信 topic を差し替える。DEBUG_POLL（§16）で取りに行く先になる。ntfy の topic 名の規則に合わない値は使わない。
+        receiveTopic = intent.getStringExtra("receiveTopic")?.takeIf(::isNtfyTopicName) ?: receiveTopic,
     )
 
     /**
@@ -79,7 +80,7 @@ class DebugConfigReceiver : BroadcastReceiver() {
         append(" keyId=").append(config.keyId ?: "-")
         append(" hasKey=").append(config.sharedKeyBase64 != null)
         append(" hasToken=").append(config.accessToken != null)
-        append(" hasEndpoint=").append(config.unifiedPushEndpoint != null)
+        append(" hasReceiveTopic=").append(config.receiveTopic != null)
         append(" sendEnabled=").append(config.sendEnabled)
         append(" smsEnabled=").append(config.smsDirectReceive)
         append(" filterMode=").append(config.filterMode.name)

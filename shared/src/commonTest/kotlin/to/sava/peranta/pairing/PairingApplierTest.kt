@@ -33,7 +33,7 @@ class PairingApplierTest {
         assertEquals("tablet", loaded.deviceName)
     }
 
-    /** 端末名が設定済みなら、適用後に UnifiedPush 受信ロールが成立する。 */
+    /** 端末名が設定済みなら、適用後に復号の準備が整う。 */
     @Test
     fun applyMakesReceiveRoleReady() {
         val settings = MapSettings()
@@ -42,7 +42,7 @@ class PairingApplierTest {
 
         PairingApplier(repo).apply(PairingData("h", "tk", "k1", key()))
 
-        assertTrue(repo.load().isReadyForUnifiedPushReceive)
+        assertTrue(repo.load().isReadyToDecrypt)
     }
 
     /** 共有鍵は SecretStore シーム経由で保存され、別インスタンスの設定層からも読み出せる。 */

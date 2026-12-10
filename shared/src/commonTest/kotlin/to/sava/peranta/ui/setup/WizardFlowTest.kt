@@ -52,7 +52,7 @@ class WizardFlowTest {
             add(WizardFlow.ITEM_SELF_BATTERY)
             if (config.smsDirectReceive) add(WizardFlow.ITEM_SMS)
         }
-        if (config.isReadyForUnifiedPushReceive) {
+        if (config.isReadyToDecrypt) {
             addAll(ReceiveSetupSteps.orderedIds)
             add(WizardFlow.ITEM_POST_NOTIFICATIONS)
         }

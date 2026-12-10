@@ -23,6 +23,9 @@ import kotlin.test.assertTrue
 /** topic 名の乱数部の長さ（§8）。 */
 private const val RANDOM_SUFFIX_LENGTH_FOR_TEST = 16
 
+/** 旧版の Android が UnifiedPush のエンドポイントを保存していた設定キー。 */
+private const val LEGACY_ENDPOINT_KEY = "unifiedPushEndpoint"
+
 class ConfigRepositoryTest {
 
     /** save した設定が load で同じ値に戻り、共有鍵とアクセストークンも SecretStore 経由で往復する。 */
@@ -40,7 +43,6 @@ class ConfigRepositoryTest {
             sharedKeyBase64 = key,
             keyId = "k1",
             receiveTopic = "peranta-dev-desk-abc",
-            unifiedPushEndpoint = "https://peranta.example.com/UPabc123",
         )
         repo.save(config)
         assertEquals(config, repo.load())
@@ -131,52 +133,46 @@ class ConfigRepositoryTest {
         assertFalse(dev.load().useTls)
     }
 
-    /** UnifiedPush 受信は端末名・共有鍵・keyId が揃えば成立し、topic/host は要件に含めない。 */
+    /** 復号の準備は端末名・共有鍵・keyId が揃えば成立し、topic/host は要件に含めない。 */
     @Test
-    fun unifiedPushReceiveReadinessNeedsOnlyDecryptEssentials() {
+    fun decryptReadinessNeedsOnlyDecryptEssentials() {
         val ready = PerantaConfig(
             deviceName = "tablet",
             sharedKeyBase64 = Base64.encode(generateKey()),
             keyId = "k1",
         )
-        assertTrue(ready.isReadyForUnifiedPushReceive)
-        assertFalse(ready.copy(deviceName = null).isReadyForUnifiedPushReceive)
-        assertFalse(ready.copy(sharedKeyBase64 = null).isReadyForUnifiedPushReceive)
-        assertFalse(ready.copy(keyId = null).isReadyForUnifiedPushReceive)
+        assertTrue(ready.isReadyToDecrypt)
+        assertFalse(ready.copy(deviceName = null).isReadyToDecrypt)
+        assertFalse(ready.copy(sharedKeyBase64 = null).isReadyToDecrypt)
+        assertFalse(ready.copy(keyId = null).isReadyToDecrypt)
     }
 
-    /** UnifiedPush エンドポイントは save/load で往復し、未設定なら null に戻る。 */
+    /** 受信 topic が null の設定を保存しても、保存済みの受信 topic は消えない（§8）。 */
     @Test
-    fun unifiedPushEndpointRoundTrips() {
+    fun savingWithoutReceiveTopicKeepsStoredTopic() {
         val settings = MapSettings()
         val repo = ConfigRepository(settings, SettingsSecretStore(settings))
-        repo.save(PerantaConfig(unifiedPushEndpoint = "https://peranta.example.com/UPxyz"))
-        assertEquals("https://peranta.example.com/UPxyz", repo.load().unifiedPushEndpoint)
-        repo.save(PerantaConfig(unifiedPushEndpoint = null))
-        assertNull(repo.load().unifiedPushEndpoint)
+        val topic = repo.ensureReceiveTopic()
+
+        repo.save(PerantaConfig(deviceName = "phone", receiveTopic = null))
+
+        assertEquals(topic, repo.load().receiveTopic)
+        assertEquals(topic, repo.ensureReceiveTopic())
     }
 
-    /**
-     * recordUnifiedPushEndpoint はエンドポイントの 1 項目だけを書き換え（null なら消し）、ほかの項目を
-     * 読み込み時点の値へ巻き戻さない。
-     */
+    /** 受信 topic を持つ設定を保存すると、その値で置き換わる。 */
     @Test
-    fun recordUnifiedPushEndpointTouchesOnlyEndpoint() {
+    fun savingWithReceiveTopicReplacesStoredTopic() {
         val settings = MapSettings()
         val repo = ConfigRepository(settings, SettingsSecretStore(settings))
-        repo.save(PerantaConfig(deviceName = "before"))
-        repo.save(repo.load().copy(deviceName = "after"))
+        repo.ensureReceiveTopic()
 
-        repo.recordUnifiedPushEndpoint("https://peranta.example.com/UPxyz")
-        assertEquals("https://peranta.example.com/UPxyz", repo.load().unifiedPushEndpoint)
-        assertEquals("after", repo.load().deviceName)
+        repo.save(PerantaConfig(receiveTopic = "peranta-dev-replaced"))
 
-        repo.recordUnifiedPushEndpoint(null)
-        assertNull(repo.load().unifiedPushEndpoint)
-        assertEquals("after", repo.load().deviceName)
+        assertEquals("peranta-dev-replaced", repo.load().receiveTopic)
     }
 
-    /** ensureReceiveTopic は未設定なら端末名から topic を生成し、以後は同じ値を返す。 */
+    /** Desktop は端末名を渡し、未設定なら端末名から名前部つきの topic を生成し、以後は同じ値を返す。 */
     @Test
     fun ensureReceiveTopicGeneratesAndPersists() {
         val settings = MapSettings()
@@ -184,6 +180,101 @@ class ConfigRepositoryTest {
         val first = repo.ensureReceiveTopic("My Desk")
         assertTrue(first.startsWith("peranta-dev-my-desk-"), first)
         assertEquals(first, repo.ensureReceiveTopic("My Desk"))
+        assertEquals(first, repo.load().receiveTopic)
+    }
+
+    /**
+     * 端末名を渡さない（Android の）新規の端末では、名前部を持たない `peranta-dev-{乱数}` を採番して保存し、
+     * 2 回目からは同じ値を返す（§8）。
+     */
+    @Test
+    fun ensureReceiveTopicWithoutDeviceNameGeneratesTopicWithoutNamePart() {
+        val settings = MapSettings()
+        val repo = ConfigRepository(settings, SettingsSecretStore(settings))
+
+        val first = repo.ensureReceiveTopic()
+
+        assertTrue(first.startsWith("peranta-dev-"), first)
+        assertEquals(RANDOM_SUFFIX_LENGTH_FOR_TEST, first.removePrefix("peranta-dev-").length, first)
+        assertTrue(isNtfyTopicName(first), first)
+        assertEquals(first, repo.ensureReceiveTopic())
+        assertEquals(first, repo.load().receiveTopic)
+    }
+
+    /**
+     * 旧版の Android が保存した UnifiedPush のエンドポイント（`?up=1` つきを含む）からは、その topic を受信 topic として
+     * 引き継ぎ、エンドポイントの値を消す（§8）。
+     */
+    @Test
+    fun ensureReceiveTopicInheritsTopicFromLegacyEndpoint() {
+        mapOf(
+            "https://peranta.example.com/upAbc123def456?up=1" to "upAbc123def456",
+            "https://peranta.example.com/upAbc123def456" to "upAbc123def456",
+        ).forEach { (endpoint, expected) ->
+            val settings = MapSettings()
+            settings.putString(LEGACY_ENDPOINT_KEY, endpoint)
+            val repo = ConfigRepository(settings, SettingsSecretStore(settings))
+
+            val topic = repo.ensureReceiveTopic()
+
+            assertEquals(expected, topic, endpoint)
+            assertEquals(expected, repo.load().receiveTopic, endpoint)
+            assertFalse(settings.hasKey(LEGACY_ENDPOINT_KEY), endpoint)
+        }
+    }
+
+    /** 旧版のエンドポイントの topic が ntfy の topic 名の規則に合わなければ、引き継がずに採番し、エンドポイントの値も消す（§8）。 */
+    @Test
+    fun ensureReceiveTopicGeneratesWhenLegacyEndpointTopicViolatesRule() {
+        listOf("https://peranta.example.com/up.bad?up=1", "https://peranta.example.com/", "").forEach { endpoint ->
+            val settings = MapSettings()
+            settings.putString(LEGACY_ENDPOINT_KEY, endpoint)
+            val repo = ConfigRepository(settings, SettingsSecretStore(settings))
+
+            val topic = repo.ensureReceiveTopic()
+
+            assertTrue(topic.startsWith("peranta-dev-"), "$endpoint -> $topic")
+            assertTrue(isNtfyTopicName(topic), "$endpoint -> $topic")
+            assertFalse(settings.hasKey(LEGACY_ENDPOINT_KEY), endpoint)
+        }
+    }
+
+    /** 規則に合う受信 topic が保存済みなら、旧版のエンドポイントがあってもそれを使い、エンドポイントの値は消す。 */
+    @Test
+    fun ensureReceiveTopicPrefersStoredTopicOverLegacyEndpoint() {
+        val settings = MapSettings()
+        settings.putString(ConfigRepository.KEY_RECEIVE_TOPIC, "peranta-dev-stored")
+        settings.putString(LEGACY_ENDPOINT_KEY, "https://peranta.example.com/upAbc123def456?up=1")
+        val repo = ConfigRepository(settings, SettingsSecretStore(settings))
+
+        assertEquals("peranta-dev-stored", repo.ensureReceiveTopic())
+        assertFalse(settings.hasKey(LEGACY_ENDPOINT_KEY))
+    }
+
+    /**
+     * 何も保存されていない端末で受信 topic を先に確定しても、タイムライン保持日数の既定が入る（§11）。
+     * インストール直後かを「設定が 1 件も無いか」で見るため、受信 topic より先に保持日数を確定している。
+     */
+    @Test
+    fun ensureReceiveTopicOnAFreshInstallKeepsTimelineRetentionDefault() {
+        val settings = MapSettings()
+        val repo = ConfigRepository(settings, SettingsSecretStore(settings))
+
+        repo.ensureReceiveTopic()
+
+        assertEquals(ConfigRepository.DEFAULT_TIMELINE_RETENTION_DAYS, repo.load().timelineRetentionDays)
+    }
+
+    /** 既に使っている端末（旧版のエンドポイントがある）では、受信 topic を確定しても保持日数は無制限のまま（§11）。 */
+    @Test
+    fun ensureReceiveTopicOnAnExistingInstallKeepsRetentionUnlimited() {
+        val settings = MapSettings()
+        settings.putString(LEGACY_ENDPOINT_KEY, "https://peranta.example.com/upAbc123def456?up=1")
+        val repo = ConfigRepository(settings, SettingsSecretStore(settings))
+
+        repo.ensureReceiveTopic()
+
+        assertNull(repo.load().timelineRetentionDays)
     }
 
     /** topic 名の規則に合う保存値は ensureReceiveTopic が変えず、設定にもそのまま残る（§8）。 */

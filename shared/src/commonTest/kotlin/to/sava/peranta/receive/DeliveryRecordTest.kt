@@ -91,7 +91,7 @@ class DeliveryRecordTest {
     @Test
     fun messageRecordWithoutPayloadHasNoSummary() {
         listOf(ReceiveOutcome.Intercepted, ReceiveOutcome.Unreadable(ErrorKind.ENVELOPE_DECODE)).forEach { outcome ->
-            val record = receivedMessageRecordOf(DeliveryRoute.UNIFIED_PUSH, now, outcome)
+            val record = receivedMessageRecordOf(DeliveryRoute.FCM, now, outcome)
 
             assertNull(record.payloadId, "outcome=$outcome")
             assertNull(record.revision, "outcome=$outcome")
@@ -160,7 +160,7 @@ class DeliveryRecordTest {
     fun recordsRoundTripThroughJson() {
         val records = listOf(
             fcmWakeRecordOf(now, WakeSource.DEBUG_POLL, PollTrigger(), PollCatchUpResult.NotConfigured),
-            receivedMessageRecordOf(DeliveryRoute.UNIFIED_PUSH, now, ReceiveOutcome.Processed(summary)),
+            receivedMessageRecordOf(DeliveryRoute.RETRY, now, ReceiveOutcome.Processed(summary)),
         )
 
         records.forEach { record ->
@@ -173,7 +173,6 @@ class DeliveryRecordTest {
     @Test
     fun routesUseTheirSavedNames() {
         val savedNames = mapOf(
-            DeliveryRoute.UNIFIED_PUSH to "unifiedPush",
             DeliveryRoute.FCM to "fcm",
             DeliveryRoute.RETRY to "retry",
             DeliveryRoute.PERIODIC to "periodic",

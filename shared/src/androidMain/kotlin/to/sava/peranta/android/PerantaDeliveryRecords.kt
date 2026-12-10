@@ -13,7 +13,7 @@ import to.sava.peranta.receive.deliveryRecordFileIn
 /**
  * 受信経路の計測を記録するか（§3.2「受信経路の計測」・§11）。計測を表示する端末と揃え、取りに行ける設定
  * （[pollReceiveTopicOf]）がある端末でだけ記録する。受信を閉じたあと（[closed]）は、消した記録へ書き戻さないよう
- * 記録しない。FCM で起こされた 1 回・UnifiedPush と FCM の経路で受信処理へ渡したメッセージの、どれにも同じ判断を使う。
+ * 記録しない。起こされた 1 回・どの経路で受信処理へ渡したメッセージにも、同じ判断を使う。
  */
 internal fun deliveryRecordingEnabled(closed: Boolean, config: PerantaConfig): Boolean =
     !closed && pollReceiveTopicOf(config) != null
