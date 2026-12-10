@@ -69,7 +69,7 @@ private const val ACK_HISTORY_LOOKBACK_MILLIS: Long = 60_000L
  */
 fun unacknowledgedCommandMessage(targetName: String): String =
     "$targetName から応答がありません。操作が届いていない可能性があります。" +
-        "$targetName の受信（ntfy アプリの接続）が止まっていないか確認してください。"
+        "$targetName の受信が止まっていないか確認してください。"
 
 /** 応答が来ず、自端末の受信 topic も読み直せなかったときの利用者向け文言。どちらの受け口かを決めつけない。 */
 fun unconfirmedCommandMessage(targetName: String): String =

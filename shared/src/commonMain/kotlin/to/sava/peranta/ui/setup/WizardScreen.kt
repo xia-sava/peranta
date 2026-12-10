@@ -79,7 +79,7 @@ private const val ROTATE_WARNING_BODY: String =
  * 再入時は最初の未完了ページから始める。
  *
  * プラットフォーム依存は各スロットで注入する。[qrContent] は端末追加ページの QR 描画、
- * [importController] と [onRequestScan] は QR 取り込みページ、[onCopyText] / [onCopyPairingUri] はコピー、
+ * [importController] と [onRequestScan] は QR 取り込みページ、[onCopyPairingUri] はペアリング URI のコピー、
  * [scrollbarContent] はページ本体のスクロールバー、[healthChecker] は完了ページの診断集計に使う。
  * [onClose] は「閉じる」「タイムラインへ」で呼ぶ。
  */
@@ -93,7 +93,6 @@ fun WizardScreen(
     importController: PairingImportController? = null,
     qrContent: @Composable (uri: String) -> Unit = {},
     onCopyPairingUri: ((String) -> Unit)? = null,
-    onCopyText: ((text: String, sensitive: Boolean) -> Unit)? = null,
     onRequestScan: ((onResult: (String?) -> Unit) -> Unit)? = null,
     scrollbarContent: @Composable BoxScope.(scrollState: ScrollState) -> Unit = {},
     qrVisibleMillis: Long = DEFAULT_QR_VISIBLE_MILLIS,
@@ -255,7 +254,6 @@ fun WizardScreen(
                         doneItems = doneItems,
                         qrContent = qrContent,
                         onCopyPairingUri = onCopyPairingUri,
-                        onCopyText = onCopyText,
                         onRequestScan = onRequestScan,
                         importController = importController,
                         onHostChange = { host = it; persistConnection() },
@@ -374,7 +372,6 @@ private fun WizardPageBody(
     doneItems: List<HealthCheckItem>?,
     qrContent: @Composable (uri: String) -> Unit,
     onCopyPairingUri: ((String) -> Unit)?,
-    onCopyText: ((text: String, sensitive: Boolean) -> Unit)?,
     onRequestScan: ((onResult: (String?) -> Unit) -> Unit)?,
     importController: PairingImportController?,
     onHostChange: (String) -> Unit,
@@ -398,7 +395,7 @@ private fun WizardPageBody(
         page.id == WizardFlow.PAGE_QR_IMPORT ->
             QrImportBody(importController, onRequestScan, onImported)
 
-        page.itemIds.isNotEmpty() -> ItemPageBody(page, items, onCopyText, onActionInvoked)
+        page.itemIds.isNotEmpty() -> ItemPageBody(page, items, onActionInvoked)
         page.id == WizardFlow.PAGE_CONNECTION -> ConnectionBody(host, accessToken, port, onHostChange, onTokenChange, onPortChange)
         page.id == WizardFlow.PAGE_DEVICE_NAME -> DeviceNameBody(deviceName, onDeviceNameChange)
         page.id == WizardFlow.PAGE_KEY -> KeyBody(config, onRotate)
@@ -497,7 +494,6 @@ private fun QrImportBody(
 private fun ItemPageBody(
     page: WizardPage,
     items: List<SetupItemUi>?,
-    onCopyText: ((text: String, sensitive: Boolean) -> Unit)?,
     onActionInvoked: () -> Unit,
 ) {
     val loaded = items
@@ -508,7 +504,7 @@ private fun ItemPageBody(
         return
     }
     val pageItems = withRecheckOnAction(loaded.filter { it.id in page.itemIds }, onActionInvoked)
-    SetupChecklist(items = pageItems, mode = SetupChecklistMode.IN_PAGE, onCopyText = onCopyText)
+    SetupChecklist(items = pageItems, mode = SetupChecklistMode.IN_PAGE)
     // SMS は遷移先のアプリ情報画面だけでは操作手順が分からないため、この項目に限り説明文を表示する。
     if (page.id == WizardFlow.PAGE_PERM_SMS) {
         pageItems.firstOrNull { it.id == WizardFlow.ITEM_SMS }?.description?.let {

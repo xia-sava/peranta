@@ -39,8 +39,8 @@ fun buildRoster(presences: List<PresencePayload>): List<RosterEntry> =
 
 /**
  * エンドポイント URL から publish 先の topic 名（末尾パスセグメント）を取り出す。クエリとフラグメントは落とす（§8）。
- * ntfy アプリが払い出すエンドポイントは `?up=1` 付きで、これを付けた publish は ntfy に UnifiedPush の配送として
- * 扱われ、FCM へ流れない。
+ * 旧版の Android は `?up=1` 付きのエンドポイントを告知し続ける。これを付けた publish は ntfy に UnifiedPush の
+ * 配送として扱われ、FCM へ流れないため、クエリを落とした topic を publish 先にする。
  */
 fun topicOf(endpoint: String): String =
     endpoint.substringBefore('#').substringBefore('?').trimEnd('/').substringAfterLast('/')

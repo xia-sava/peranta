@@ -21,11 +21,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * UnifiedPush 経由の受信で駆動されるメッセージ処理（onMessage → 復号 → TimelineItem/表示）の純粋部分。
- * Android のコールバックは NtfyClient を持たない（ntfy=null）ため、[ReceivePipeline.loadHistory] +
+ * 購読を持たない受信（FCM で起こされた取得など。復号 → TimelineItem/表示）の純粋部分。
+ * この経路は NtfyClient を持たない（ntfy=null）ため、[ReceivePipeline.loadHistory] +
  * [ReceivePipeline.handleEvent] を購読なしで駆動する経路を検証する。message は暗号文 Envelope 文字列。
  */
-class UnifiedPushMessageTest {
+class ReceivePipelineWithoutSubscriptionTest {
 
     private val now = 10_000L
     private val deviceId = "tablet"
@@ -64,7 +64,7 @@ class UnifiedPushMessageTest {
         expiresAtEpochMillis = expiresAt,
     )
 
-    /** UnifiedPush が渡す Envelope 文字列は NtfyEvent.message に載せて処理する。 */
+    /** 購読を介さずに受け取った Envelope 文字列は NtfyEvent.message に載せて処理する。 */
     private suspend fun messageEvent(payload: Payload, sealCipher: MessageCipher = cipher): NtfyEvent {
         val envelopeJson = encodeEnvelope(sealCipher.seal(payload))
         return NtfyEvent(id = "", time = now, topic = "endpoint", message = envelopeJson)

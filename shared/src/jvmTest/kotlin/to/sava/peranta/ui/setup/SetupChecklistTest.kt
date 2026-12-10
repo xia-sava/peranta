@@ -7,10 +7,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
-import to.sava.peranta.ui.FixAid
 import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
@@ -22,7 +19,6 @@ class SetupChecklistTest {
         description: String? = "この端末の受信 topic を購読します。",
         status: SetupStatus = SetupStatus.TODO,
         statusDetail: String? = null,
-        aids: List<FixAid> = emptyList(),
         action: SetupAction? = null,
     ): SetupItemUi = SetupItemUi(
         id = id,
@@ -30,7 +26,6 @@ class SetupChecklistTest {
         description = description,
         status = status,
         statusDetail = statusDetail,
-        aids = aids,
         action = action,
     )
 
@@ -94,23 +89,6 @@ class SetupChecklistTest {
         onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}$SELF_TEST").assertTextEquals("─")
     }
 
-    /** コピーチップを押すと押した行に「コピーしました」が表示される。 */
-    @Test
-    fun copyChipShowsCopiedLabel() = runComposeUiTest {
-        setContent {
-            SetupChecklist(
-                items = listOf(
-                    item(aids = listOf(FixAid.Copy(label = "サーバーURL", value = "https://example.com"))),
-                ),
-                mode = SetupChecklistMode.STANDING,
-                onCopyText = { _, _ -> },
-            )
-        }
-        onNodeWithText("コピーしました").assertDoesNotExist()
-        onNodeWithTag("${TAG_SETUP_AID_PREFIX}$FCM-0").performClick()
-        onNodeWithText("コピーしました").assertIsDisplayed()
-    }
-
     /** 主操作ボタンを押すと action.run が呼ばれる。 */
     @Test
     fun actionButtonInvokesRun() = runComposeUiTest {
@@ -123,56 +101,6 @@ class SetupChecklistTest {
         }
         onNodeWithTag("${TAG_SETUP_ACTION_PREFIX}$FCM").performClick()
         assertTrue(ran)
-    }
-
-    /** コピーチップを押すと onCopyText が (value, sensitive) で呼ばれ、Action チップは onRun を呼ぶ。 */
-    @Test
-    fun copyChipInvokesOnCopyTextAndActionChipInvokesOnRun() = runComposeUiTest {
-        var copiedValue: String? = null
-        var copiedSensitive: Boolean? = null
-        var actionRun = false
-        setContent {
-            SetupChecklist(
-                items = listOf(
-                    item(
-                        aids = listOf(
-                            FixAid.Copy(label = "サーバーURL", value = "https://example.com"),
-                            FixAid.Copy(label = "ヘッダ値", value = "Bearer tk", sensitive = true),
-                            FixAid.Action(label = "設定を開く", onRun = { actionRun = true }),
-                        ),
-                    ),
-                ),
-                mode = SetupChecklistMode.STANDING,
-                onCopyText = { text, sensitive ->
-                    copiedValue = text
-                    copiedSensitive = sensitive
-                },
-            )
-        }
-        onNodeWithTag("${TAG_SETUP_AID_PREFIX}$FCM-1").performClick()
-        assertEquals("Bearer tk", copiedValue)
-        assertEquals(true, copiedSensitive)
-        assertFalse(actionRun)
-
-        onNodeWithTag("${TAG_SETUP_AID_PREFIX}$FCM-2").performClick()
-        assertTrue(actionRun)
-    }
-
-    /** ページ内モードでもコピーチップは描画され機能する。 */
-    @Test
-    fun inPageModeStillRendersCopyChips() = runComposeUiTest {
-        var copiedValue: String? = null
-        setContent {
-            SetupChecklist(
-                items = listOf(
-                    item(aids = listOf(FixAid.Copy(label = "サーバーURL", value = "https://example.com"))),
-                ),
-                mode = SetupChecklistMode.IN_PAGE,
-                onCopyText = { text, _ -> copiedValue = text },
-            )
-        }
-        onNodeWithTag("${TAG_SETUP_AID_PREFIX}$FCM-0").performClick()
-        assertEquals("https://example.com", copiedValue)
     }
 
     private companion object {

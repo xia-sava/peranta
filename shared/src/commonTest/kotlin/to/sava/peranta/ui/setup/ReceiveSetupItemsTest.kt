@@ -275,7 +275,7 @@ class ReceiveSetupItemsTest {
             fcmState = FcmSetupState.SUBSCRIBED,
             selfTestStatus = SelfTestStatus.Done(SelfTestResult.Delivered, 0L),
         ).forEach { item ->
-            assertTrue(item.action != null || item.aids.isNotEmpty(), "手順 ${item.id} に操作が残っていない")
+            assertTrue(item.action != null, "手順 ${item.id} に操作が残っていない")
             assertFalse(item.inProgress, "手順 ${item.id} が動いている項目になっている")
         }
     }

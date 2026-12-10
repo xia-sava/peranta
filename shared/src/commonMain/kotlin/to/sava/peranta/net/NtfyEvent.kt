@@ -20,7 +20,7 @@ data class NtfyEvent(
     val id: String,
     /**
      * ntfy がメッセージを受け付けた時刻。ntfy の `time` と同じく UNIX 秒で持つ（エポックミリ秒ではない）。
-     * ntfy の時刻を運ばない経路（UnifiedPush）では、受け取った時刻を入れる。
+     * ntfy の時刻を運ばない経路では、受け取った時刻を入れる。
      */
     val time: Long,
     val topic: String,

@@ -70,7 +70,7 @@ data class HealthReportSection(val heading: String, val lines: List<String>)
 
 /**
  * プラットフォーム依存のチェックを実行して動作チェックの項目一覧を返す（§10.5）。
- * PackageManager / UnifiedPush / PowerManager やレジストリなどの実アクセスは各プラットフォームへ隔離し、
+ * PackageManager / FCM / PowerManager やレジストリなどの実アクセスは各プラットフォームへ隔離し、
  * commonMain の画面と集計・遷移判定は結果の [HealthCheckItem] だけを扱う。
  */
 fun interface HealthChecker {

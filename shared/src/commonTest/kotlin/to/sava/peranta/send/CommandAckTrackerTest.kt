@@ -83,6 +83,14 @@ class CommandAckTrackerTest {
         assertEquals(unacknowledgedCommandMessage("AQUOS"), message)
     }
 
+    /** 応答なしの文言は、特定の受信経路（ntfy アプリの接続）を名指さず、相手の受信を確かめるよう促す。 */
+    @Test
+    fun unacknowledgedMessageAsksToCheckReceiveWithoutNamingRoute() {
+        val message = unacknowledgedCommandMessage("AQUOS")
+        assertTrue(message.contains("AQUOS の受信が止まっていないか確認してください"), message)
+        assertTrue(!message.contains("ntfy アプリ"), message)
+    }
+
     /** 自端末の購読が切れていて取りこぼした応答も、読み直しで見つかれば応答なしを知らせない。 */
     @Test
     fun ackRecoveredFromHistoryReportsNothing() = runTest {

@@ -225,11 +225,11 @@ class CommandSenderTest {
     }
 
     /**
-     * 自端末のエンドポイントが ntfy アプリの払い出した `?up=1` 付きの URL でも、応答の送り先と宛先の publish 先は
+     * 旧版の Android が告知する `?up=1` 付きの URL でも、応答の送り先と宛先の publish 先は
      * クエリを落とした topic 名になる（§8）。
      */
     @Test
-    fun ackTopicAndTargetDropUnifiedPushQuery() = runTest {
+    fun ackTopicAndTargetDropEndpointQuery() = runTest {
         val ntfy = RecordingControlNtfy(
             history = listOf(
                 event(presence(self, "https://h/upSelfTopic0001?up=1")),

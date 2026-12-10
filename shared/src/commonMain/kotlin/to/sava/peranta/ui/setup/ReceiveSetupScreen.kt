@@ -33,12 +33,11 @@ private const val RECEIVE_SETUP_DESCRIPTION: String =
 
 /**
  * 受信のセットアップ常設画面。[provider] が返す手順を [SetupChecklist] の常設モードで描き、
- * 状態に依らず同じ位置に同じ道具（コピーチップ・主操作）を置く。
+ * 状態に依らず同じ位置に主操作を置く。
  *
  * [externalRefreshKey] が変わると再読込する。Android は画面復帰（ON_RESUME）ごとにこの値を進め、
  * 他の画面から戻った直後の状態を反映する。手順内の操作を実行したあとと、動いている手順（実行中の受信テスト・
  * 依頼中の FCM の購読）を見つけたときは、非同期に反映される状態を追って自動再チェックする（[SetupRecheck]）。
- * [onCopyText] はコピーチップで使うコピー処理で、null なら端末のクリップボードへフォールバックする。
  * [receiveEndpoint] が非 null のときは説明文の下に受信エンドポイントを表示する。
  * [showHeader] が false のときは画面見出し行（タイトルと「戻る」）を出さない。外側のアプリバーが
  * 見出しと戻る導線を持つ埋め込み利用で使い、既定の true では従来どおり見出しつきの単独画面として振る舞う。
@@ -49,7 +48,6 @@ fun ReceiveSetupScreen(
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
     externalRefreshKey: Int = 0,
-    onCopyText: ((text: String, sensitive: Boolean) -> Unit)? = null,
     receiveEndpoint: String? = null,
     showHeader: Boolean = true,
 ) {
@@ -96,7 +94,6 @@ fun ReceiveSetupScreen(
                 SetupChecklist(
                     items = withRecheckOnAction(loaded, recheck::onActionInvoked),
                     mode = SetupChecklistMode.STANDING,
-                    onCopyText = onCopyText,
                 )
             }
 

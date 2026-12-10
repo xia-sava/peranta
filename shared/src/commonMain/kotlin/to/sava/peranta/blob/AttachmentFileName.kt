@@ -2,7 +2,7 @@ package to.sava.peranta.blob
 
 /**
  * 添付ファイル名の UTF-8 バイト予算（§4.3、持ち越し事項）。
- * 転送エンベロープ（暗号文 base64 4/3 膨張 + JSON メタ）が UnifiedPush の実質上限に収まるよう、
+ * 転送エンベロープ（暗号文 base64 4/3 膨張 + JSON メタ）が ntfy の既定のメッセージ上限に収まるよう、
  * 長大なファイル名を切り詰める上限。拡張子は残すため、この予算は base 部と拡張子の合計に効く。
  */
 const val MAX_ATTACHMENT_FILENAME_BYTES: Int = 96

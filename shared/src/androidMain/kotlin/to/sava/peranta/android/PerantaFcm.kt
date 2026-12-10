@@ -287,15 +287,24 @@ object PerantaFcm {
      */
     fun requestSubscriptionSync(context: Context): Job {
         val appContext = context.applicationContext
-        return launchSubscriptionWork("subscription sync") {
-            val gate = updatePeriodicCatchUp(appContext)
-            if (gate == PollReceiveGate.Closed) return@launchSubscriptionWork
-            subscriptionSync(appContext).reconcile()
-            if (gate is PollReceiveGate.Open) {
-                PerantaReceive.initializePollCursor(appContext)
-            } else {
-                clearPollCursor(appContext)
-            }
+        return launchSubscriptionWork("subscription sync") { syncSubscription(appContext, forgetSubscription = false) }
+    }
+
+    /**
+     * 定期取得の仕事の登録・取り消し、購読の突き合わせ、カーソルの操作をこの順に行う（[requestSubscriptionSync]）。
+     * [forgetSubscription] のときは、突き合わせの前に購読済みの記録を消し、同じ topic でも購読し直す。
+     * 受信を閉じたあとは、何もせず戻る。
+     */
+    private suspend fun syncSubscription(appContext: Context, forgetSubscription: Boolean) {
+        val gate = updatePeriodicCatchUp(appContext)
+        if (gate == PollReceiveGate.Closed) return
+        val sync = subscriptionSync(appContext)
+        if (forgetSubscription) sync.forgetSubscription()
+        sync.reconcile()
+        if (gate is PollReceiveGate.Open) {
+            PerantaReceive.initializePollCursor(appContext)
+        } else {
+            clearPollCursor(appContext)
         }
     }
 
@@ -354,31 +363,27 @@ object PerantaFcm {
 
     /**
      * FCM のトークンが新しくなったときに、購読済みの記録を消してから突き合わせを行う（topic の購読はトークンに
-     * 紐づくため、同じ topic でも購読し直す。[launchResubscription]）。[RECEIVER_WAIT] だけ終わりを待ち、待ちきれなくても
-     * 止めない。
+     * 紐づくため、同じ topic でも購読し直す）。定期取得の仕事とカーソルには触れない。[RECEIVER_WAIT] だけ終わりを
+     * 待ち、待ちきれなくても止めない。
      */
     suspend fun onTokenRefreshed(context: Context) {
-        awaitWithinReceiverWait("token refresh", launchResubscription(context.applicationContext, "token refresh"))
-    }
-
-    /**
-     * 受信のセットアップの「購読をやり直す」（§10.6）。購読済みの記録を消してから突き合わせを行い、同じ topic でも
-     * 購読し直す（[launchResubscription]）。終わりは待たない。
-     */
-    fun resubscribe(context: Context) {
-        launchResubscription(context.applicationContext, "resubscribe")
-    }
-
-    /**
-     * 購読済みの記録を消してから突き合わせを行う処理を、購読のスコープで始める（[what] はログに出す名前）。
-     * 記録を消すので、続く突き合わせはあるべき topic を同じ topic でも購読し直す。
-     */
-    private fun launchResubscription(appContext: Context, what: String): Job =
-        launchSubscriptionWork(what) {
+        val appContext = context.applicationContext
+        val job = launchSubscriptionWork("token refresh") {
             val sync = subscriptionSync(appContext)
             sync.forgetSubscription()
             sync.reconcile()
         }
+        awaitWithinReceiverWait("token refresh", job)
+    }
+
+    /**
+     * 受信のセットアップの「購読をやり直す」（§10.6）。購読の突き合わせと同じ順（[syncSubscription]）で、突き合わせの
+     * 前に購読済みの記録を消し、同じ topic でも購読し直す。終わりは待たない。
+     */
+    fun resubscribe(context: Context) {
+        val appContext = context.applicationContext
+        launchSubscriptionWork("resubscribe") { syncSubscription(appContext, forgetSubscription = true) }
+    }
 
     /**
      * すべての情報の消去の前半（§11）。受信を閉じた（[PerantaReceive.close]）あとに呼ぶ。進行中の購読の突き合わせを

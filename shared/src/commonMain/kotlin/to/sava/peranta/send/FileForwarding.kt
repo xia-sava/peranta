@@ -47,11 +47,10 @@ fun buildFileUploadRequest(
 }
 
 /**
- * UnifiedPush が配送元に保証する最小メッセージサイズ（bytes、§4.3）。
- * Desktop の WebSocket 購読はサーバ設定の上限まで受けられるが、Android タブレットは UnifiedPush 受信のため
- * これを超える Envelope は経路上で欠落し得る。複数添付を分割する実質上限に使う。
+ * Envelope を収める ntfy の既定のメッセージ上限（bytes、§4.3）。
+ * サーバ設定で上限を引き上げていない ntfy でも届くよう、複数添付を分割する実質上限に使う。
  */
-const val UNIFIED_PUSH_ENVELOPE_BUDGET: Int = 4096
+const val NTFY_DEFAULT_ENVELOPE_BUDGET: Int = 4096
 
 /** AES-GCM の認証タグ長（bytes）。封緘後サイズの見積りに使う。 */
 private const val GCM_TAG_BYTES: Int = 16
@@ -115,7 +114,7 @@ fun buildFilePayload(
 /**
  * アップロード済みの [attachments] を、封緘後の Envelope が [maxEnvelopeBytes] に収まる範囲で
  * 1 つ以上の [FilePayload] に分割して組み立てる（§4.3）。
- * UnifiedPush の実質上限を超える Envelope は受信タブレットで欠落し得るため、添付を貪欲に詰めて分割する。
+ * ntfy の既定のメッセージ上限を超える Envelope は届かないことがあるため、添付を貪欲に詰めて分割する。
  * これにより「サイレントに一部の添付が消える」ことを避ける。
  * [caption] は全ペイロードに載せると重複で膨らむため、先頭ペイロードにのみ載せる（切り詰めたうえで）。
  * 添付 1 件だけで上限を超える病的なケースでも、その添付は単独ペイロードに載せて送る（落とさない）。
@@ -127,7 +126,7 @@ fun buildFilePayloads(
     now: Long,
     caption: String? = null,
     priority: Priority = Priority.NORMAL,
-    maxEnvelopeBytes: Int = UNIFIED_PUSH_ENVELOPE_BUDGET,
+    maxEnvelopeBytes: Int = NTFY_DEFAULT_ENVELOPE_BUDGET,
     idGen: () -> String = ::newPayloadId,
     deviceName: String? = null,
 ): List<FilePayload> {

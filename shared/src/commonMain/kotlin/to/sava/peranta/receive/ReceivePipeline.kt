@@ -67,7 +67,7 @@ internal const val DEDUPE_CAPACITY = 1000
 /**
  * Envelope デコード → 復号 → 宛先/失効検証 → タイムライン反映までの受信中核。
  * Envelope の入手経路は問わない。Desktop は [ntfy] の WebSocket 購読（[start]）で、
- * Android は UnifiedPush のコールバックと、FCM で起こされたときの取得（[PollCatchUp]）から
+ * Android は FCM で起こされたときの取得と定期取得（[PollCatchUp]）から
  * [loadHistory] + [handleEvent] を直接呼んで駆動する。Android は購読しないため [ntfy] は null でよい。
  * 各段階を kermit で構造化ログに残す。本文とタイトルはどの重大度でも出さない（§11）。
  *

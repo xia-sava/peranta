@@ -22,13 +22,6 @@ class ForwardedEnvelopeSizeTest {
     /** server.yml で引き上げた message-size-limit（16k、§4.3）。添付参照付き通知はこの余裕内に収める。 */
     private val raisedMessageSizeLimit = 16 * 1024
 
-    /**
-     * UnifiedPush 仕様が配送元に保証する最小メッセージサイズ（bytes）。
-     * Desktop の WebSocket 購読は server.yml の [raisedMessageSizeLimit] まで受けられるが、
-     * Android タブレットは UnifiedPush 受信のため、この実質上限を超える envelope は経路上で欠落し得る。
-     */
-    private val unifiedPushGuaranteedLimit = 4096
-
     private fun cipher() = MessageCipher(generateKey(), "k1")
 
     private fun input(title: String, text: String) = NotificationInput(
@@ -108,7 +101,7 @@ class ForwardedEnvelopeSizeTest {
     }
 
     /**
-     * UnifiedPush の実質上限に対する添付参照 1 件分の実サイズ。
+     * ntfy の既定のメッセージ上限に対する添付参照 1 件分の実サイズ。
      * blobId は UUID（36 文字）、url は ntfy のダウンロード URL、fileName は日本語ファイル名で
      * 一般的なファイルシステムの上限（255 バイト）近辺、mimeType は実在する長めの登録 MIME、
      * enc は BlobEnc の実フィールドを使う。
@@ -145,10 +138,10 @@ class ForwardedEnvelopeSizeTest {
 
     /**
      * 共有画像（[FilePayload]）はキャプション + 添付参照 1 件でも、切り詰め済みファイル名を使えば
-     * UnifiedPush の実質上限（4096 バイト）に収まる。これが M9b で実際に配送する経路（§4.3）。
+     * ntfy の既定のメッセージ上限（4096 バイト）に収まる。これが実際に配送する経路（§4.3）。
      */
     @Test
-    fun filePayloadWithAttachmentFitsWithinUnifiedPushLimit() = runTest {
+    fun filePayloadWithAttachmentFitsWithinNtfyDefaultLimit() = runTest {
         val payload = buildFilePayload(
             deviceId = "phone",
             attachments = listOf(worstCaseAttachmentRef()),
@@ -157,9 +150,9 @@ class ForwardedEnvelopeSizeTest {
         )
         val size = encodeEnvelope(cipher().seal(payload)).encodeToByteArray().size
         assertTrue(
-            size <= unifiedPushGuaranteedLimit,
+            size <= ntfyMessageSizeLimit,
             "FilePayload envelope with a single attachment was $size bytes; expected it to fit within the " +
-                "UnifiedPush guaranteed limit of $unifiedPushGuaranteedLimit bytes",
+                "ntfy default message size limit of $ntfyMessageSizeLimit bytes",
         )
     }
 }

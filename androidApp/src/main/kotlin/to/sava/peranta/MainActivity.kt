@@ -458,7 +458,6 @@ class MainActivity : ComponentActivity() {
                                     ZoomableQrCode(pairingQrMatrix(uri))
                                 },
                                 onCopyPairingUri = { text -> copyPairingUri(text) },
-                                onCopyText = { text, sensitive -> copyText(text, sensitive) },
                                 onRequestScan = { onResult -> requestScan(onResult) },
                                 externalRefreshKey = resumeTick,
                                 onClose = onWizardClose,
@@ -611,7 +610,6 @@ class MainActivity : ComponentActivity() {
                                 ShellDestination.ReceiveSetup -> ReceiveSetupScreen(
                                     provider = receiveSetupProvider,
                                     externalRefreshKey = resumeTick,
-                                    onCopyText = { text, sensitive -> copyText(text, sensitive) },
                                     receiveEndpoint = config.receiveTopic?.let { "${config.httpBaseUrl()}/$it" },
                                     showHeader = false,
                                 )

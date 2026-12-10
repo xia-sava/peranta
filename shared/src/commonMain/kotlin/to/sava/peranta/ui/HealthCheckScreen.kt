@@ -117,7 +117,7 @@ fun HealthCheckScreen(
         reports = currentLoadReports?.invoke().orEmpty()
     }
 
-    // 「直す」の結果が非同期に反映される項目（UnifiedPush 登録など）を追いかけて数回だけ再チェックする。
+    // 「直す」の結果が非同期に反映される項目（FCM の購読など）を追いかけて数回だけ再チェックする。
     LaunchedEffect(followUpRechecks) {
         if (followUpRechecks <= 0) return@LaunchedEffect
         delay(FIX_RECHECK_INTERVAL_MILLIS)

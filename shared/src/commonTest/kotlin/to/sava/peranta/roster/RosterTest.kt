@@ -63,7 +63,7 @@ class RosterTest {
         assertEquals("t", topicOf("https://h/t/"))
     }
 
-    /** ntfy アプリが払い出す `?up=1` 付きのエンドポイントからは、クエリとフラグメントを落とした topic を取り出す。 */
+    /** 旧版の Android が告知する `?up=1` 付きのエンドポイントからは、クエリとフラグメントを落とした topic を取り出す。 */
     @Test
     fun topicOfDropsQueryAndFragment() {
         assertEquals("upAbc123def456", topicOf("https://peranta.example.com/upAbc123def456?up=1"))

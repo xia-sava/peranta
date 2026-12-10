@@ -10,7 +10,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
 import to.sava.peranta.net.SelfTestStatus
-import to.sava.peranta.ui.FixAid
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -34,7 +33,6 @@ class ReceiveSetupScreenTest {
     private fun item(
         id: String,
         status: SetupStatus = SetupStatus.DONE,
-        aids: List<FixAid> = emptyList(),
         action: SetupAction? = null,
     ): SetupItemUi = SetupItemUi(
         id = id,
@@ -42,16 +40,15 @@ class ReceiveSetupScreenTest {
         description = ReceiveSetupSteps.descriptionOf(id),
         status = status,
         statusDetail = null,
-        aids = aids,
         action = action,
     )
 
     /**
      * この画面の存在理由の回帰テスト。全項目がオールグリーン（DONE）でも、
-     * コピーチップと主操作ボタンが同じ位置に出続ける。
+     * 主操作ボタンが同じ位置に出続ける。
      */
     @Test
-    fun standingToolsRemainWhenAllDone() = runComposeUiTest {
+    fun standingActionsRemainWhenAllDone() = runComposeUiTest {
         setContent {
             ReceiveSetupScreen(
                 provider = provider(
@@ -64,7 +61,6 @@ class ReceiveSetupScreenTest {
                         action = SetupAction(label = "再実行", run = {}),
                     ),
                 ),
-                onCopyText = { _, _ -> },
             )
         }
         onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}${ReceiveSetupSteps.FCM_ID}").assertTextEquals("✓")
@@ -111,28 +107,6 @@ class ReceiveSetupScreenTest {
         onNodeWithTag("${TAG_SETUP_ACTION_PREFIX}${ReceiveSetupSteps.FCM_ID}").performClick()
         assertTrue(actionRan)
         onNodeWithTag("${TAG_SETUP_STATUS_PREFIX}${ReceiveSetupSteps.FCM_ID}").assertTextEquals("✓")
-        assertTrue(provider.calls >= 2)
-    }
-
-    /** コピーチップ（FixAid.Copy）押下では再チェックが走らず、操作（FixAid.Action）押下でのみ走る。 */
-    @Test
-    fun copyChipDoesNotRecheckButActionChipDoes() = runComposeUiTest {
-        val provider = provider(
-            item(
-                id = ReceiveSetupSteps.FCM_ID,
-                aids = listOf(
-                    FixAid.Copy(label = "サーバーURL", value = "https://example.com"),
-                    FixAid.Action(label = "設定を開く", onRun = {}),
-                ),
-            ),
-        )
-        setContent { ReceiveSetupScreen(provider = provider, onCopyText = { _, _ -> }) }
-
-        onNodeWithTag("${TAG_SETUP_AID_PREFIX}${ReceiveSetupSteps.FCM_ID}-0").performClick()
-        waitForIdle()
-        assertEquals(1, provider.calls)
-        onNodeWithTag("${TAG_SETUP_AID_PREFIX}${ReceiveSetupSteps.FCM_ID}-1").performClick()
-        waitForIdle()
         assertTrue(provider.calls >= 2)
     }
 

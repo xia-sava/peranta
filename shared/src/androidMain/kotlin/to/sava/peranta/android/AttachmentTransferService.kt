@@ -236,7 +236,7 @@ class AttachmentTransferService : Service() {
             recordError(FILE_SEND_FAILED_MESSAGE)
             return
         }
-        // 複数添付の Envelope が UnifiedPush の実質上限を超えないよう、収まる範囲で複数ペイロードに分割する（§4.3）。
+        // 複数添付の Envelope が ntfy の既定のメッセージ上限を超えないよう、収まる範囲で複数ペイロードに分割する（§4.3）。
         val payloads = buildFilePayloads(
             deviceId = config.deviceId!!,
             attachments = attachments,
