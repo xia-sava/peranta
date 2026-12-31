@@ -222,10 +222,11 @@ object PerantaReceive {
      * 画面回転などで同じエラーが連続して積まれないよう、抑止は受信中核と同じ窓
      * （[to.sava.peranta.timeline.TimelineFeed.appendError]）に委ねる。
      * 受信を閉じたあと（[close]）は、消した履歴へ書き戻さないよう何もしない。
+     * 戻り値は載せたアイテムの id。載せなかったときは null。
      */
-    suspend fun reportError(context: Context, message: String) {
-        if (closed) return
-        PerantaSend.timelineFeed.appendError(ErrorKind.OTHER, message, nowEpochMillis())
+    suspend fun reportError(context: Context, message: String): String? {
+        if (closed) return null
+        return PerantaSend.timelineFeed.appendError(ErrorKind.OTHER, message, nowEpochMillis())?.id
     }
 
     /**
@@ -510,6 +511,7 @@ object PerantaReceive {
             ackTracker ?: CommandAckTracker(
                 scope = commandScope,
                 onProblem = { kind, message -> reportCommandProblem(appContext, kind, message) },
+                withdrawProblem = { itemId -> withdrawCommandProblem(appContext, itemId) },
                 history = { topic, sinceEpochMillis ->
                     val config = androidConfigRepository(appContext).load()
                     ntfyCommandAckHistory(KtorNtfyClient(config, httpClient), config.messageCipher())(topic, sinceEpochMillis)
@@ -563,13 +565,23 @@ object PerantaReceive {
      * 送ったコマンドへの応答が無い・失敗したこと（§3.4）を、受信エラーと同じ経路（タイムライン＋OS 通知）で知らせる。
      * 受信設定が揃っていない端末では受信パイプラインを組めないため、タイムラインへの記録だけにする。
      * 受信を閉じたあと（[close]）は何もしない。
+     * 戻り値はタイムラインに載せたアイテムの id。載せなかったときは null。
      */
-    private suspend fun reportCommandProblem(appContext: Context, kind: ErrorKind, message: String) {
+    private suspend fun reportCommandProblem(appContext: Context, kind: ErrorKind, message: String): String? {
         val config = androidConfigRepository(appContext).load()
-        if (!config.isReadyToDecrypt) {
-            reportError(appContext, message)
-            return
+        if (!config.isReadyToDecrypt) return reportError(appContext, message)
+        return mutex.withLock { pipelineLocked(appContext, config)?.reportError(kind, message) }
+    }
+
+    /**
+     * [reportCommandProblem] で載せた [itemId] を、タイムラインと OS 通知の両方から取り下げる（§3.4）。
+     * 受信を閉じたあと（[close]）は、消した履歴へ書き戻さないよう何もしない。
+     */
+    private suspend fun withdrawCommandProblem(appContext: Context, itemId: String) {
+        mutex.withLock {
+            if (closed) return
+            PerantaSend.timelineFeed.withdrawError(itemId)
+            AndroidNotificationPresenter(appContext).cancel(itemId)
         }
-        mutex.withLock { pipelineLocked(appContext, config)?.reportError(kind, message) }
     }
 }

@@ -350,6 +350,30 @@ class TimelineFeedTest {
         assertEquals(2, feed.items.value.size)
     }
 
+    /** withdrawError は取り下げの印を表示と永続の両方へ付ける（§3.4）。 */
+    @Test
+    fun withdrawErrorMarksItemInViewAndStore() = runTest {
+        val store = store()
+        val feed = TimelineFeed(store)
+        val item = assertNotNull(feed.appendError(ErrorKind.COMMAND_UNACKNOWLEDGED, "応答がありません", 1_000))
+
+        feed.withdrawError(item.id)
+
+        val withdrawn = item.copy(withdrawn = true)
+        assertEquals(listOf<TimelineItem>(withdrawn), feed.items.value)
+        assertEquals(withdrawn, store.loadAll().last())
+    }
+
+    /** 取り下げたエラーと同じエラーは、窓の中でも再び載る。 */
+    @Test
+    fun appendErrorAllowsAgainAfterWithdrawal() = runTest {
+        val feed = TimelineFeed(store())
+        val item = assertNotNull(feed.appendError(ErrorKind.COMMAND_UNACKNOWLEDGED, "応答がありません", 1_000))
+        feed.withdrawError(item.id)
+
+        assertNotNull(feed.appendError(ErrorKind.COMMAND_UNACKNOWLEDGED, "応答がありません", 1_001))
+    }
+
     /** 外部入力起因のエラーは文言が違っても種別ごとに抑える。 */
     @Test
     fun appendErrorSuppressesUntrustedInputPerKind() = runTest {

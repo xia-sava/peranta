@@ -39,6 +39,11 @@ class ErrorSuppressor(private val windowMillis: Long = ERROR_SUPPRESSION_WINDOW_
     fun takeSuppressedCount(kind: ErrorKind, message: String): Int =
         suppressedCounts.remove(keyFor(kind, message)) ?: 0
 
+    /** [kind] / [message] の窓を閉じ、次の 1 件を通す。取り下げて見えなくなったエラーが、次の同じエラーを抑えないようにする。 */
+    fun forget(kind: ErrorKind, message: String) {
+        lastAppendedAt.remove(keyFor(kind, message))
+    }
+
     /** 外部入力起因は種別だけを、自端末起因は種別と文言の対をキーにする。 */
     private fun keyFor(kind: ErrorKind, message: String): Pair<ErrorKind, String?> = when (kind.origin) {
         ErrorOrigin.UNTRUSTED_INPUT -> kind to null

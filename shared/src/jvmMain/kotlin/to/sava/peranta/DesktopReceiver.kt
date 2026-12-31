@@ -70,6 +70,7 @@ import to.sava.peranta.timeline.ReceivedNotification
 import to.sava.peranta.timeline.TimelineFeed
 import to.sava.peranta.timeline.TimelineItem
 import to.sava.peranta.timeline.defaultTimelineFile
+import to.sava.peranta.timeline.isRemovedFromTimeline
 import to.sava.peranta.toast.ReceivedNotificationToast
 import to.sava.peranta.toast.ToastResult
 import to.sava.peranta.toast.Toaster
@@ -219,6 +220,7 @@ class DesktopReceiver internal constructor(
     private val ackTracker = CommandAckTracker(
         scope = toastScope,
         onProblem = ::reportCommandProblem,
+        withdrawProblem = ::withdrawCommandProblem,
         history = ntfyCommandAckHistory(ntfy, cipher),
     )
     private val commandSender = CommandSender(config, cipher, ntfy, sendPipeline, ackTracker)
@@ -299,8 +301,13 @@ class DesktopReceiver internal constructor(
 
     private fun currentItems(): List<TimelineItem> = pipeline.items.value
 
-    private suspend fun reportCommandProblem(kind: ErrorKind, message: String) {
+    private suspend fun reportCommandProblem(kind: ErrorKind, message: String): String? =
         pipeline.reportError(kind, message)
+
+    /** [reportCommandProblem] で載せた [itemId] を、タイムラインとトーストの両方から取り下げる（§3.4）。 */
+    internal suspend fun withdrawCommandProblem(itemId: String) {
+        feed.withdrawError(itemId)
+        toaster.close(itemId)
     }
 
     /**
@@ -354,6 +361,8 @@ class DesktopReceiver internal constructor(
         if (!config.notifiesOnReceive(item)) return
         toastScope.launch {
             if (item !is ReceivedNotification) {
+                // 表示の前に取り下げられたエラーは出さない。
+                if (currentItems().any { it.id == item.id && it.isRemovedFromTimeline() }) return@launch
                 toastContentFor(item)?.let { showToast(item.id, it) }
                 return@launch
             }

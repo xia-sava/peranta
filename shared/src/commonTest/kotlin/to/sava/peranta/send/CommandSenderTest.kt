@@ -81,7 +81,11 @@ class CommandSenderTest {
     /** 知らせを記録するだけの応答待ち。待ち時間は仮想時間で進める。 */
     private fun TestScope.recordingTracker(reports: MutableList<ErrorKind>) = CommandAckTracker(
         scope = backgroundScope,
-        onProblem = { kind, _ -> reports.add(kind) },
+        onProblem = { kind, _ ->
+            reports.add(kind)
+            null
+        },
+        withdrawProblem = {},
         now = { testScheduler.currentTime },
     )
 

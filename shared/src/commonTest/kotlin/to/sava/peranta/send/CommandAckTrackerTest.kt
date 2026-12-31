@@ -1,5 +1,6 @@
 package to.sava.peranta.send
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -17,18 +18,33 @@ class CommandAckTrackerTest {
 
     private val request = AckRequest(ackBy = "phone", ackTopic = "desk-topic", targetName = "AQUOS")
 
-    /** [reread] は待ち時間を過ぎたときの読み直しの結果（null は読み直せなかった）。 */
-    private class Harness(scope: TestScope, reread: List<CommandAckPayload>? = emptyList()) {
+    /**
+     * [reread] は待ち時間を過ぎたときの読み直しの結果（null は読み直せなかった）。[rereadMillis] は読み直しに、
+     * [reportMillis] は知らせを載せるのにかかる時間。知らせの id は載せた順に item-1, item-2, …。
+     */
+    private class Harness(
+        val testScope: TestScope,
+        reread: List<CommandAckPayload>? = emptyList(),
+        rereadMillis: Long = 0,
+        reportMillis: Long = 0,
+    ) {
         val reports = mutableListOf<Pair<ErrorKind, String>>()
+        val withdrawn = mutableListOf<String>()
         val rereadTopics = mutableListOf<String>()
         val tracker = CommandAckTracker(
-            scope = scope.backgroundScope,
-            onProblem = { kind, message -> reports.add(kind to message) },
+            scope = testScope.backgroundScope,
+            onProblem = { kind, message ->
+                delay(reportMillis)
+                reports.add(kind to message)
+                "item-${reports.size}"
+            },
+            withdrawProblem = { withdrawn.add(it) },
             history = { topic, _ ->
                 rereadTopics.add(topic)
+                delay(rereadMillis)
                 reread
             },
-            now = { scope.testScheduler.currentTime },
+            now = { testScope.testScheduler.currentTime },
         )
     }
 
@@ -211,15 +227,102 @@ class CommandAckTrackerTest {
         assertTrue(harness.reports.isEmpty())
     }
 
-    /** 待っていないコマンドへの応答（遅着）は知らせない。 */
+    /** 覚えの無いコマンドへの応答は、知らせも取り下げもしない。 */
     @Test
-    fun lateAckAfterTimeoutIsIgnored() = runTest {
+    fun ackForUnknownCommandIsIgnored() = runTest {
         val harness = Harness(this)
-        harness.send("c1")
-        advanceTimeBy(COMMAND_ACK_TIMEOUT_MILLIS + 1)
+        harness.tracker.onAck(ack("unknown", CommandOutcome.FAILED, "理由"))
         runCurrent()
-        harness.tracker.onAck(ack("c1", CommandOutcome.FAILED, "late"))
+        assertTrue(harness.reports.isEmpty())
+        assertTrue(harness.withdrawn.isEmpty())
+    }
+
+    /** 応答なしを知らせたあとに応答が届けば、その警告を取り下げる。 */
+    @Test
+    fun lateAckWithdrawsWarning() = runTest {
+        val harness = Harness(this)
+        harness.sendAndExpire("c1")
+        harness.tracker.onAck(ack("c1"))
         runCurrent()
-        assertEquals(listOf(ErrorKind.COMMAND_UNACKNOWLEDGED), harness.reports.map { it.first })
+        assertEquals(listOf("item-1"), harness.withdrawn)
+    }
+
+    /** 遅れて届いた応答が失敗なら、警告を取り下げたうえで失敗の理由を知らせる。 */
+    @Test
+    fun lateFailedAckWithdrawsWarningAndReportsReason() = runTest {
+        val harness = Harness(this)
+        harness.sendAndExpire("c1")
+        harness.tracker.onAck(ack("c1", CommandOutcome.FAILED, "理由"))
+        runCurrent()
+        assertEquals(listOf("item-1"), harness.withdrawn)
+        assertEquals(ErrorKind.COMMAND_EXECUTION to failedCommandMessage("AQUOS", "理由"), harness.reports.last())
+    }
+
+    /** 1 件の警告にまとめたコマンドが複数あれば、すべてに応答が届くまで取り下げない。 */
+    @Test
+    fun warningStaysUntilAllCommandsAreAcknowledged() = runTest {
+        val harness = Harness(this)
+        harness.sendAndExpire("c1")
+        harness.sendAndExpire("c2")
+        harness.tracker.onAck(ack("c1"))
+        runCurrent()
+        assertTrue(harness.withdrawn.isEmpty())
+
+        harness.tracker.onAck(ack("c2"))
+        runCurrent()
+        assertEquals(listOf("item-1"), harness.withdrawn)
+    }
+
+    /** あとの操作に応答が届いても、応答の無いコマンドの警告は取り下げない。 */
+    @Test
+    fun ackForLaterCommandKeepsWarning() = runTest {
+        val harness = Harness(this)
+        harness.sendAndExpire("c1")
+        harness.send("c2")
+        harness.tracker.onAck(ack("c2"))
+        runCurrent()
+        assertTrue(harness.withdrawn.isEmpty())
+    }
+
+    /** 取り下げたあとの応答なしは、最小間隔の内でも改めて知らせる。 */
+    @Test
+    fun warningIsReportedAgainAfterWithdrawal() = runTest {
+        val harness = Harness(this)
+        harness.sendAndExpire("c1")
+        harness.tracker.onAck(ack("c1"))
+        harness.sendAndExpire("c2")
+        assertEquals(2, harness.reports.size)
+    }
+
+    /** 自端末の受信 topic を読み直している間に届いた応答でも待ちは解け、応答なしを知らせない。 */
+    @Test
+    fun ackDuringRereadReportsNothing() = runTest {
+        val harness = Harness(this, rereadMillis = 1_000)
+        harness.sendAndExpire("c1")
+        harness.tracker.onAck(ack("c1"))
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertTrue(harness.reports.isEmpty())
+    }
+
+    /** 知らせを載せ終える前に応答が届いても、載せ終えてから取り下げる。 */
+    @Test
+    fun ackWhileReportingWithdrawsAfterReported() = runTest {
+        val harness = Harness(this, reportMillis = 1_000)
+        harness.sendAndExpire("c1")
+        harness.tracker.onAck(ack("c1"))
+        runCurrent()
+        assertTrue(harness.withdrawn.isEmpty())
+
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf("item-1"), harness.withdrawn)
+    }
+
+    /** [commandId] を送り、待ち時間が過ぎるまで進める。 */
+    private suspend fun Harness.sendAndExpire(commandId: String) {
+        send(commandId)
+        testScope.advanceTimeBy(COMMAND_ACK_TIMEOUT_MILLIS + 1)
+        testScope.runCurrent()
     }
 }

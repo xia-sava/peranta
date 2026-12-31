@@ -74,6 +74,7 @@ import to.sava.peranta.timeline.ReceivedMessage
 import to.sava.peranta.timeline.ReceivedNotification
 import to.sava.peranta.timeline.SentNotification
 import to.sava.peranta.timeline.TimelineItem
+import to.sava.peranta.timeline.isRemovedFromTimeline
 
 /** 受信通知バブルのタグ（コンテキストメニューを開くジェスチャの対象）。 */
 const val TAG_TIMELINE_RECEIVED: String = "timeline-received"
@@ -206,7 +207,7 @@ data class TimelineReplyRequest(val itemId: String, val actionIndex: Int)
  * チャット風タイムライン（§10.1）。受信通知は左寄せ、エラー・送信通知は右寄せに並べる。
  * [actions] が渡されると受信通知にアクションボタン・右上のメニューボタンと状態兼ボタン・
  * コンテキストメニューを付ける。「送信元の通知を消す」は command をブロードキャストするだけで、この端末のタイムラインには
- * 残す。タイムラインから消したアイテムは [ReceivedNotification.hiddenFromTimeline] で表示から外れ、
+ * 残す。タイムラインから消したアイテムと取り下げたエラーは表示から外れ（[isRemovedFromTimeline]）、
  * 実体は剪定で落ちる（§11）。
  * 並び順は時系列順（古い→新しい、上→下）で最新が最下部。起動時は最下部へジャンプし、
  * 最下部表示中の新着だけ追従する（§10.1）。[listState] を呼び出し側から注入でき、
@@ -236,7 +237,7 @@ fun TimelineScreen(
     confirmDismissAll: Boolean = true,
 ) {
     val list by items.collectAsState()
-    val visible = list.filterNot { it is ReceivedNotification && it.hiddenFromTimeline }
+    val visible = list.filterNot { it.isRemovedFromTimeline() }
 
     // 本文中のコードを押したらクリップボードへ入れ、押せたことを通知で返す（§10.1）。
     // 続けて別のコードを押したときは前の通知を引っ込め、最後に押したものの結果だけを見せる。

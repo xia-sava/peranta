@@ -12,11 +12,13 @@ import to.sava.peranta.model.FilePayload
 import to.sava.peranta.model.MessagePayload
 import to.sava.peranta.model.NotificationActionDetail
 import to.sava.peranta.model.NotificationPayload
+import to.sava.peranta.send.FakeTimelineStore
 import to.sava.peranta.timeline.ErrorItem
 import to.sava.peranta.timeline.ErrorKind
 import to.sava.peranta.timeline.ReceivedFile
 import to.sava.peranta.timeline.ReceivedMessage
 import to.sava.peranta.timeline.ReceivedNotification
+import to.sava.peranta.timeline.TimelineFeed
 import to.sava.peranta.toast.ReceivedNotificationToast
 import to.sava.peranta.toast.ToastResult
 import to.sava.peranta.toast.Toaster
@@ -27,6 +29,7 @@ import kotlin.io.encoding.Base64
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -54,7 +57,10 @@ class DesktopReceiverToastClickTest {
             shownIds.add(item.id)
             return result
         }
-        override suspend fun close(id: String) = Unit
+        val closedIds = ConcurrentLinkedQueue<String>()
+        override suspend fun close(id: String) {
+            closedIds.add(id)
+        }
         override suspend fun update(item: ReceivedNotificationToast) {
             updatedIds.add(item.id)
         }
@@ -241,6 +247,31 @@ class DesktopReceiverToastClickTest {
                 ErrorItem(id = "err-1", timestampEpochMillis = 1000L, message = "boom", kind = ErrorKind.OTHER),
             )
             awaitShownThenSettle(toaster)
+            assertEquals(listOf("err-1"), toaster.shownIds.toList())
+        } finally {
+            runBlocking { receiver.close() }
+        }
+    }
+
+    /** 警告の取り下げはタイムラインとトーストの両方へ及び、取り下げた警告は後からトーストに出ない（§3.4）。 */
+    @Test
+    fun withdrawnWarningIsClosedAndNotShownAgain() {
+        val toaster = FixedResultToaster(ToastResult.Clicked)
+        val feed = TimelineFeed(FakeTimelineStore())
+        val receiver = testDesktopReceiver(attachmentsDir, testConfig(), toaster = toaster, feed = feed)
+        try {
+            val warning = runBlocking {
+                assertNotNull(feed.appendError(ErrorKind.COMMAND_UNACKNOWLEDGED, "応答がありません", 1000L))
+                    .also { receiver.withdrawCommandProblem(it.id) }
+            }
+            receiver.handleAppended(warning)
+            receiver.handleAppended(
+                ErrorItem(id = "err-1", timestampEpochMillis = 1000L, message = "boom", kind = ErrorKind.OTHER),
+            )
+            awaitShownThenSettle(toaster)
+
+            assertEquals(listOf(warning.copy(withdrawn = true)), feed.items.value)
+            assertEquals(listOf(warning.id), toaster.closedIds.toList())
             assertEquals(listOf("err-1"), toaster.shownIds.toList())
         } finally {
             runBlocking { receiver.close() }

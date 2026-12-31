@@ -123,7 +123,8 @@ class TimelineOperationsTest {
         val orderedNtfy = OrderRecordingNtfy(ntfy, events, publishFailure)
         val ackTracker = CommandAckTracker(
             scope = backgroundScope,
-            onProblem = { _, _ -> },
+            onProblem = { _, _ -> null },
+            withdrawProblem = {},
             now = { testScheduler.currentTime },
         )
         val sender = CommandSender(

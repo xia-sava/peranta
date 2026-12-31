@@ -116,6 +116,18 @@ class JsonlTimelineStoreTest {
         assertEquals(listOf("alive", "permanent"), store.loadAll().map { it.id })
     }
 
+    /** prune は取り下げたエラー（§3.4）を、印の付く前の行ごと落とす。 */
+    @Test
+    fun pruneDropsWithdrawnErrors() = runTest {
+        val store = JsonlTimelineStore(FakeTimelineFile())
+        val error = ErrorItem("e1", 100, "応答がありません", ErrorKind.COMMAND_UNACKNOWLEDGED)
+        store.append(error)
+        store.append(received("shown", 200))
+        store.append(error.copy(withdrawn = true))
+        store.prune(now = 1_000)
+        assertEquals(listOf("shown"), store.loadAll().map { it.id })
+    }
+
     /** prune はタイムラインから消したアイテム（§10.1）を、失効前でも落とす。 */
     @Test
     fun pruneDropsItemsHiddenFromTimeline() = runTest {

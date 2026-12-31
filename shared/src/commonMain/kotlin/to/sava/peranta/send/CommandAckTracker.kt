@@ -3,7 +3,9 @@ package to.sava.peranta.send
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -90,12 +92,17 @@ fun failedCommandMessage(targetName: String, reason: String?): String =
  * 待ち時間を過ぎたら、知らせる前に [history] で自端末の受信 topic を読み直す。自端末の購読が
  * 切れているだけ（スリープ復帰直後など）で応答を取りこぼしたときに、相手の端末を誤って疑わないため。
  *
- * 知らせる先は [onProblem]。受信処理の中から [onAck] が呼ばれても受信側の排他を握り合わないよう、
- * 知らせは必ず [scope] の上で別に走らせる。待ちの状態はメモリにだけ持つ。
+ * 応答なしを知らせたあとに応答が届いたら、その警告を取り下げる。間隔を絞って 1 件の警告にまとめた
+ * コマンドが複数あるときは、すべてに応答が届いてから取り下げる。
+ *
+ * 知らせる先は [onProblem] で、知らせを載せたアイテムの id（載せなかったときは null）を返す。
+ * 取り下げは、その id を [withdrawProblem] へ渡して行う。受信処理の中から [onAck] が呼ばれても受信側の
+ * 排他を握り合わないよう、知らせと取り下げは必ず [scope] の上で別に走らせる。待ちの状態はメモリにだけ持つ。
  */
 class CommandAckTracker(
     private val scope: CoroutineScope,
-    private val onProblem: suspend (kind: ErrorKind, message: String) -> Unit,
+    private val onProblem: suspend (kind: ErrorKind, message: String) -> String?,
+    private val withdrawProblem: suspend (itemId: String) -> Unit,
     private val history: CommandAckHistory? = null,
     private val timeoutMillis: Long = COMMAND_ACK_TIMEOUT_MILLIS,
     private val warningIntervalMillis: Long = UNACKNOWLEDGED_WARNING_INTERVAL_MILLIS,
@@ -107,9 +114,22 @@ class CommandAckTracker(
         var armedAtEpochMillis: Long = 0
     }
 
+    /** 応答なしの警告 1 件。[itemId] は載せたアイテムの id、[unansweredIds] はこの警告が表す未応答のコマンド。 */
+    private class Warning(val warnedAtEpochMillis: Long, val itemId: Deferred<String?>) {
+        val unansweredIds = mutableSetOf<String>()
+    }
+
+    /** 待ち時間を過ぎても応答の無いコマンドと、それを知らせた警告。 */
+    private class Unanswered(val entry: Pending, val warning: Warning)
+
     private val mutex = Mutex()
     private val pending = mutableMapOf<String, Pending>()
-    private val lastWarnedAt = mutableMapOf<String, Long>()
+
+    /** 待ち時間を過ぎたコマンド。遅れて届いた応答で警告を取り下げるために覚えておく。 */
+    private val unanswered = mutableMapOf<String, Unanswered>()
+
+    /** 端末ごとの、取り下げていない最新の警告。 */
+    private val latestWarnings = mutableMapOf<String, Warning>()
 
     /** [commandId] の応答待ちを登録する。待ち時間はまだ数え始めない。 */
     suspend fun register(commandId: String, command: CommandType, request: AckRequest) {
@@ -133,14 +153,33 @@ class CommandAckTracker(
         mutex.withLock { pending.remove(commandId) }?.timer?.cancel()
     }
 
-    /** 届いた応答で待ちを解き、失敗を返されたらその理由を知らせる。待っていない応答（遅着など）は記録だけにする。 */
+    /**
+     * 届いた応答で待ちを解き、失敗を返されたらその理由を知らせる。待ち時間を過ぎてから届いた応答でも同じに扱い、
+     * 応答なしの警告を取り下げる。覚えの無いコマンドへの応答は記録だけにする。
+     */
     suspend fun onAck(ack: CommandAckPayload) {
-        val entry = mutex.withLock { pending.remove(ack.commandId) } ?: run {
-            log.i { "ack for unknown or expired command id=${ack.commandId} outcome=${ack.outcome}" }
+        val entry = mutex.withLock {
+            pending.remove(ack.commandId)?.also { it.timer?.cancel() } ?: resolveUnansweredLocked(ack.commandId)
+        } ?: run {
+            log.i { "ack for unknown command id=${ack.commandId} outcome=${ack.outcome}" }
             return
         }
-        entry.timer?.cancel()
         settle(entry, ack)
+    }
+
+    /**
+     * 待ち時間を過ぎていた [commandId] を応答済みにして返す。覚えが無ければ null。[mutex] の中で呼ぶ。
+     * 警告の表すコマンドがすべて応答済みになったら警告を取り下げ、次の応答なしは間隔を待たずに知らせる。
+     */
+    private fun resolveUnansweredLocked(commandId: String): Pending? {
+        val (entry, warning) = unanswered.remove(commandId)?.let { it.entry to it.warning } ?: return null
+        log.i { "late command ack id=$commandId" }
+        warning.unansweredIds.remove(commandId)
+        if (warning.unansweredIds.isEmpty()) {
+            if (latestWarnings[entry.request.ackBy] === warning) latestWarnings.remove(entry.request.ackBy)
+            withdraw(warning)
+        }
+        return entry
     }
 
     /**
@@ -162,42 +201,67 @@ class CommandAckTracker(
     /**
      * 待ち時間を過ぎたコマンドを片づける。自端末の受信 topic に応答が残っていれば受け取ったものとして扱い、
      * 無ければ応答なしを知らせる。読み直せたかどうかで、どちらの受け口を疑うかの文言を変える。
+     * 読み直しの間に届いた応答も受け取れるよう、待ちは読み直しを終えてから解く。
      */
     private suspend fun expire(commandId: String) {
-        val entry = mutex.withLock { pending.remove(commandId) } ?: return
+        val entry = mutex.withLock { pending[commandId] } ?: return
         val reread = history?.invoke(entry.request.ackTopic, entry.armedAtEpochMillis - ACK_HISTORY_LOOKBACK_MILLIS)
         reread?.firstOrNull { it.commandId == commandId }?.let { ack ->
+            mutex.withLock { pending.remove(commandId) } ?: return
             log.i { "command ack recovered from history id=$commandId" }
             settle(entry, ack)
             return
         }
-        log.w { "command not acknowledged id=$commandId command=${entry.command} by=${entry.request.ackBy}" }
-        if (!claimWarning(entry.request.ackBy)) return
         val message = if (reread != null) {
             unacknowledgedCommandMessage(entry.request.targetName)
         } else {
             unconfirmedCommandMessage(entry.request.targetName)
         }
-        report(ErrorKind.COMMAND_UNACKNOWLEDGED, message)
+        mutex.withLock {
+            pending.remove(commandId) ?: return
+            log.w { "command not acknowledged id=$commandId command=${entry.command} by=${entry.request.ackBy}" }
+            warnUnansweredLocked(commandId, entry, message)
+        }
     }
 
-    /** [deviceId] についての警告を今出してよいか。出すならその時刻を記録する。 */
-    private suspend fun claimWarning(deviceId: String): Boolean = mutex.withLock {
+    /**
+     * 応答の無かった [commandId] を [message] で知らせる。[mutex] の中で呼ぶ。同じ端末について最小間隔の間に
+     * 出した警告があれば、新しくは知らせずにその警告へまとめる。
+     * コマンドの失効（最長で [CommandDelivery.STATE_SYNC]）を過ぎたものは応答が来ないため、覚えておくのをやめる。
+     */
+    private fun warnUnansweredLocked(commandId: String, entry: Pending, message: String) {
         val at = now()
-        val last = lastWarnedAt[deviceId]
-        if (last != null && at - last < warningIntervalMillis) return@withLock false
-        lastWarnedAt[deviceId] = at
-        true
+        unanswered.values.removeAll { at - it.entry.armedAtEpochMillis > CommandDelivery.STATE_SYNC.ttlMillis }
+        val warning = latestWarnings[entry.request.ackBy]
+            ?.takeIf { at - it.warnedAtEpochMillis < warningIntervalMillis }
+            ?: Warning(at, report(ErrorKind.COMMAND_UNACKNOWLEDGED, message))
+                .also { latestWarnings[entry.request.ackBy] = it }
+        warning.unansweredIds.add(commandId)
+        unanswered[commandId] = Unanswered(entry, warning)
     }
 
-    private fun report(kind: ErrorKind, message: String) {
-        scope.launch {
+    /** [scope] の上で知らせ、載せたアイテムの id を返す。載せなかった・失敗したときは null。 */
+    private fun report(kind: ErrorKind, message: String): Deferred<String?> =
+        scope.async {
             try {
                 onProblem(kind, message)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
                 log.w(error) { "failed to report command ack problem [$kind]" }
+                null
+            }
+        }
+
+    /** [scope] の上で、知らせ終えるのを待ってから [warning] を取り下げる。 */
+    private fun withdraw(warning: Warning) {
+        scope.launch {
+            try {
+                warning.itemId.await()?.let { withdrawProblem(it) }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                log.w(error) { "failed to withdraw command ack warning" }
             }
         }
     }

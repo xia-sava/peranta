@@ -109,6 +109,19 @@ class TimelineFeed(
     }
 
     /**
+     * [itemId] のエラーを取り下げる（§3.4）。表示から外し、実体は剪定で落ちる（§11）。
+     * 同じエラーが改めて起きたときに載せられるよう、抑止の窓も閉じる。
+     * 対象が見つからない、または既に取り下げ済みなら何もしない。
+     */
+    suspend fun withdrawError(itemId: String) {
+        val target = items.value.asSequence()
+            .filterIsInstance<ErrorItem>()
+            .firstOrNull { it.id == itemId && !it.withdrawn } ?: return
+        errorSuppressorMutex.withLock { errorSuppressor.forget(target.kind, target.message) }
+        record(target.copy(withdrawn = true))
+    }
+
+    /**
      * 保存済み履歴で表示を初期化する。失効分は表示から除外し、同一 id は後勝ちで畳んで表示する
      * （再送等で同一 id が複数行になり得るため、§11）。稼働中に追記済みの在メモリのアイテムは
      * 履歴側より優先して残す（伏せ字前の表示や読込と並行した追記を、読込で巻き戻さない）。

@@ -39,6 +39,7 @@ import to.sava.peranta.platform.topicForLog
 import to.sava.peranta.send.COMMAND_ACK_TIMEOUT_MILLIS
 import to.sava.peranta.send.CommandDelivery
 import to.sava.peranta.send.deliveryOf
+import to.sava.peranta.timeline.ErrorItem
 import to.sava.peranta.timeline.ErrorKind
 import to.sava.peranta.timeline.ReceivedFile
 import to.sava.peranta.timeline.ReceivedMessage
@@ -335,7 +336,7 @@ class ReceivePipeline(
      * 応答を求められたコマンドへ、成否（[failure] が null なら成功）を返す（§3.4）。
      * 応答するのは指名された端末（[CommandPayload.ackBy]）だけで、全端末宛の dismiss でも他の端末は黙る。
      * 送り先が ntfy の topic 名の形をしていなければ応答しない（任意のパスへ publish させないため）。
-     * 送信端末が待つ時間を過ぎた応答は意味を持たないため、publish はその時間で打ち切る。
+     * 続く受信の処理を長く止めないよう、publish は送信端末が待つ時間と同じ長さで打ち切る。
      * 応答の失敗はコマンドの実行結果を変えないので、ログに残すだけにする。例外は種別名（と自前の例外が持つ
      * HTTP ステータス）だけを残す（ktor の例外メッセージには接続先 URL（＝topic）が載る、§11）。
      */
@@ -374,10 +375,9 @@ class ReceivePipeline(
      * 新規に載ったときは [onItemAppended] を通るため、Desktop はトーストを、Android は OS 通知を出す。
      * [kind] に [ErrorKind.OTHER] は使わない。抑止の窓をタイムラインへの記録だけにする経路と共有するため
      * （[TimelineFeed.appendError]）。
+     * 戻り値は載せたアイテムの id。抑止したときは null。
      */
-    suspend fun reportError(kind: ErrorKind, message: String) {
-        recordError(kind, message)
-    }
+    suspend fun reportError(kind: ErrorKind, message: String): String? = recordError(kind, message)?.id
 
     /**
      * command 種別ごとに必須フィールドを検証し、[executor] の対応メソッドへ委ねる。
@@ -634,15 +634,17 @@ class ReceivePipeline(
      * 新規に載ったときだけ [onItemAppended] を呼ぶ。
      * 例外は種別名だけを残す。ktor の例外メッセージには接続先 URL（＝topic）が載るため、
      * スタックトレースごとログへ流さない（§11）。
+     * 戻り値は載せたアイテム。抑止したときは null。
      */
     private suspend fun recordError(
         kind: ErrorKind,
         message: String,
         causeLabel: String? = null,
-    ) {
-        val item = feed.appendError(kind, message, now()) ?: return
+    ): ErrorItem? {
+        val item = feed.appendError(kind, message, now()) ?: return null
         log.w { "receive error [$kind]: $message${causeLabel?.let { " ($it)" } ?: ""}" }
         onItemAppended(item)
+        return item
     }
 
     /**

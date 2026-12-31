@@ -730,6 +730,14 @@ class TimelineScreenTest {
         onNodeWithText("phone・${stamp(1000L)}").assertExists()
     }
 
+    /** 取り下げたエラー（§3.4）は表示しない。 */
+    @Test
+    fun withdrawnErrorIsNotShown() = runComposeUiTest {
+        val error = ErrorItem(id = "e1", timestampEpochMillis = 1000L, message = "応答がありません", kind = ErrorKind.COMMAND_UNACKNOWLEDGED)
+        setContent { TimelineScreen(MutableStateFlow(listOf(error.copy(withdrawn = true)))) }
+        onNodeWithText("応答がありません").assertDoesNotExist()
+    }
+
     /** ErrorItem は payload を持たないため、時刻行に発言者名を出さず時刻のみ表示する（§3.2）。 */
     @Test
     fun errorItemShowsTimeOnly() = runComposeUiTest {

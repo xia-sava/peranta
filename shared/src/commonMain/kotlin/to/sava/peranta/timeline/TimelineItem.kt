@@ -134,4 +134,13 @@ data class ErrorItem(
     val message: String,
     val kind: ErrorKind,
     override val expiresAtEpochMillis: Long? = null,
+    /** 知らせた内容が成り立たなくなって取り下げたか（§3.4）。表示から外し、実体は剪定で落とす。 */
+    val withdrawn: Boolean = false,
 ) : TimelineItem()
+
+/** タイムラインの表示から外したアイテムか（§10.1）。実体は剪定で落ちる（§11）。 */
+fun TimelineItem.isRemovedFromTimeline(): Boolean = when (this) {
+    is ReceivedNotification -> hiddenFromTimeline
+    is ErrorItem -> withdrawn
+    else -> false
+}

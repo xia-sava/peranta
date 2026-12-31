@@ -49,7 +49,7 @@ class JsonlTimelineStore(
                     .associateBy { it.id }.values
                     .filter { it.expiresAtEpochMillis == null || it.expiresAtEpochMillis!! >= now }
                     .filter { cutoff == null || it.timestampEpochMillis >= cutoff }
-                    .filterNot { it is ReceivedNotification && it.hiddenFromTimeline }
+                    .filterNot { it.isRemovedFromTimeline() }
                     .takeLast(maxItems)
                 file.overwrite(kept.map { json.encodeToString<TimelineItem>(it) })
             }
